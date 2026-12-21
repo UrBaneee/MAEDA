@@ -14,7 +14,8 @@ LABEL = "maeda_v2_sandbox"
 # maeda-v2-sandbox:1, built from ./Dockerfile on the V2 machine (linux/arm64).
 # A rebuild gives a new ID: change it here and rerun the isolation tests.
 FORMAL_IMAGE_ID = "sha256:8cdf8539d9ec248e2a136a74dcf96f8d76d797ba11bddb7059e58fa5b25fa81a"
-_DRIVER = (Path(__file__).with_name("driver.py")).read_text(encoding="utf-8")
+_DRIVER = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
+                    for name in ("reading.py", "driver.py"))
 _MAX_REPLY_BYTES = 16_000_000
 
 

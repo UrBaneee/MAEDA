@@ -229,3 +229,32 @@ duckdb.sql("copy (select 1 as a) to '/tmp/x.csv'")
 print(duckdb.sql("select count(*) from '/tmp/x.csv'").fetchall())
 """)
     assert out.splitlines() == ["refused"] * 4 + ["[(1,)]"]
+
+
+@needs_image
+def test_load_version_and_profile_use_the_reading_rules(tmp_path):
+    data, versions = tmp_path / "data", tmp_path / "versions"
+    data.mkdir(), versions.mkdir()
+    text = "region,amount,code\nNA,1,007\nEast,2,008\n,3,009\nWest,abc,010\n"
+    (data / "t.csv").write_text(text)
+    (versions / "v0.csv").write_text(text)
+    with Sandbox(config(), data, versions) as box:
+        columns = {c["name"]: c for c in box.profile("/data/t.csv")["columns"]}
+        assert columns["region"]["null_ratio"] == 0.25
+        assert columns["amount"]["non_numeric_count"] == 1
+        assert columns["amount"]["non_numeric_examples"] == ["abc"]
+        assert "non_numeric_count" not in columns["code"]
+        out = run(box, "df = load_version('v0')\n"
+                       "print(df.region.tolist()[:2], df.code.tolist()[0], df.amount.tolist()[0])")
+    assert out == "['NA', 'East'] 007 1\n"
+
+
+@needs_image
+def test_duckdb_prints_no_progress_bar(shared):
+    box, _, _ = shared
+    out = run(box, """
+import duckdb
+for c in (duckdb, duckdb.connect()):
+    print(c.sql("select current_setting('enable_progress_bar')").fetchall())
+""")
+    assert out == "[(False,)]\n" * 2

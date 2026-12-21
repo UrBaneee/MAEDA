@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from . import PROTOCOL_VERSION, final_answer, terminal
+from .sandbox.reading import READING_RULES_VERSION
 
 # V2 `auto` shares V1's name but not its meaning (2.5).
 SWITCH_SEMANTICS_VERSION = "2"
@@ -53,4 +54,5 @@ def build(**fields) -> dict:
         "terminal_vocabulary_version": terminal.TERMINAL_VOCABULARY_VERSION,
         "final_answer_schema_version": final_answer.SCHEMA_VERSION,
         "initial_profile_source": INITIAL_PROFILE_SOURCE,
+        "reading_rules_version": READING_RULES_VERSION,
     }

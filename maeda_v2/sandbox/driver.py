@@ -24,6 +24,10 @@ os.dup2(_null, 0)
 _globals = {"__name__": "__main__"}
 _loaded = []
 
+# DuckDB prints a timed progress bar when __main__ has no file, which would make
+# the output differ between runs. This marks the session as not interactive.
+__file__ = "<sandbox>"
+
 # The record of opened data files comes from the kernel (inotify), so it also
 # covers native readers such as DuckDB and subprocesses; a Python audit hook
 # does not see those.
@@ -71,27 +75,30 @@ def list_versions():
 
 def load_version(version_id):
     """Return one data version as a DataFrame. `v0` is the original data."""
-    import pandas as pd
     if version_id not in list_versions():
         raise ValueError(f"no such version: {version_id!r}; available: {list_versions()}")
-    frame = pd.read_csv(f"/versions/{version_id}.csv")
+    frame = read_table(f"/versions/{version_id}.csv")  # from reading.py
     _loaded.append(version_id)
     return frame
 
 
 def _profile(name):
     """Initial profile. No timestamps and no host paths."""
-    import pandas as pd
-    frame = pd.read_csv(name)
+    frame = read_table(name)
     columns = []
     for column in frame.columns:
         series = frame[column]
-        columns.append({
+        entry = {
             "name": str(column), "dtype": str(series.dtype),
             "null_ratio": float(series.isna().mean()) if len(series) else 0.0,
             "unique_count": int(series.nunique(dropna=True)),
             "sample_values": [str(v)[:80] for v in series.dropna().unique()[:5]],
-        })
+        }
+        others = non_numeric_values(series)
+        if others is not None:
+            entry["non_numeric_count"] = int(len(others))
+            entry["non_numeric_examples"] = [v[:80] for v in others.unique()[:3]]
+        columns.append(entry)
     return {"file": os.path.basename(name), "row_count": int(len(frame)), "columns": columns,
             "duplicate_row_count": int(frame.duplicated().sum())}
 

@@ -93,6 +93,7 @@ def header_fields(**kw):
 
 def test_run_header():
     header = run_header.build(**header_fields())
+    assert header["reading_rules_version"] == "1"
     assert header["switch_semantics_version"] == "2" and header["config_frozen"] is False
     for bad in (dict(model={"api_key": "x"}), dict(model="sk-abc"), dict(cleaner_mode="on"),
                 dict(glossary={})):
