@@ -45,7 +45,8 @@ class Trace:
                                                                 errors="backslashreplace")
         info = {"file": f"outputs/{name}.txt", "chars": len(output),
                 "sha256": sha256_text(output.encode("utf-8", "backslashreplace").decode()),
-                "truncated": len(output) > limit_chars}
+                "truncated": len(output) > limit_chars,
+                "shown_chars": min(len(output), limit_chars)}
         if not info["truncated"]:
             return output, info
         return (output[:limit_chars]

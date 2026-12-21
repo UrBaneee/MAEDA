@@ -25,7 +25,9 @@ from .trace import Trace
 class ModelCallError(Exception):
     def __init__(self, message: str, attempts: list | None = None):
         super().__init__(message)
-        self.attempts = attempts or [None]  # one usage (or None) per billed attempt
+        # One usage (or None) per attempt that may have been billed; [] means the
+        # provider rejected every attempt, so nothing was billed.
+        self.attempts = [None] if attempts is None else attempts
 
 
 @dataclass
@@ -34,6 +36,7 @@ class ToolOutcome:
     error_code: str | None = None
     kernel_rebuilt: bool = False
     record: dict = field(default_factory=dict)  # versions_loaded, call ids, ...
+    output_limit: int | None = None  # overrides the run's limit for this output
 
 
 class RunProtocol:
@@ -188,10 +191,10 @@ class RunProtocol:
             record["tool_exception"] = f"{type(exc).__name__}: {exc}"[:500]
             return {"pipeline": f"tool_exception:{type(exc).__name__}"}
         view, info = self.trace.model_view(f"step_{record['step']:02d}", outcome.content,
-                                           self.output_limit)
+                                           outcome.output_limit or self.output_limit)
         record.update(tool=name, output=info, tool_record=outcome.record,
                       error_code=outcome.error_code)
-        self._reply(call, view)
+        self._reply(call, f"[step {record['step']}]\n{view}")  # the number to cite
         if outcome.kernel_rebuilt:
             self.budget.kernel_rebuilds += 1
         if category == tool_errors.ENVIRONMENT:

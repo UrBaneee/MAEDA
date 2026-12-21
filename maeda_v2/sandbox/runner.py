@@ -67,6 +67,7 @@ class Sandbox:
         self._proc: subprocess.Popen | None = None
         self._buffer = b""
         self._seq = 0
+        self._ran_code = False
 
     def command(self, name: str) -> list[str]:
         c = self.config
@@ -139,6 +140,7 @@ class Sandbox:
         return reply
 
     def execute(self, code: str) -> CellResult:
+        self._ran_code = True
         try:
             reply = self._request({"op": "exec", "code": code}, self.config.cell_timeout_s)
         except _Lost as exc:
@@ -153,7 +155,7 @@ class Sandbox:
 
     def profile(self, container_path: str) -> dict:
         """Profile one mounted table. Call before any agent code has run."""
-        if self._seq:
+        if self._ran_code:
             raise RuntimeError("profile only a session that has not run code")
         try:
             reply = self._request({"op": "profile", "path": container_path},
