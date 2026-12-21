@@ -73,13 +73,36 @@ def test_success_and_request_shape(tmp_path):
     assert all(r["parallel_tool_calls"] is False for r in model.requests)
 
 
-def test_batch_is_rejected_whole(tmp_path):
+def test_read_only_batch_runs_in_order_as_one_step(tmp_path):
     run = make(tmp_path)
-    run.step(FakeModel([py(), call("python", {"code": "2"}, "c2")]))
-    assert run.executed == [] and run.budget.steps == 1 and run.terminal is None
+    run.step(FakeModel([call("python", {"code": "1"}, "a"), call("python", {"code": "2"}, "b")]))
+    assert run.executed == [{"code": "1"}, {"code": "2"}] and run.budget.steps == 1
     replies = run.trace.messages[-2:]
-    assert [m["tool_call_id"] for m in replies] == ["c1", "c2"]
-    assert all("multiple_tool_calls" in m["content"] for m in replies)
+    assert [(m["tool_call_id"], m["content"].split("\n")[0]) for m in replies] == [
+        ("a", "[step 1]"), ("b", "[step 1]")]
+    record = trace.steps(run.trace.directory)[0]
+    assert [(r["call_index"], r["output"]["file"]) for r in record["tool_runs"]] == [
+        (0, "outputs/step_01.txt"), (1, "outputs/step_01_2.txt")]
+
+
+def test_final_answer_in_a_batch_is_not_accepted_but_the_others_run(tmp_path):
+    run = make(tmp_path)
+    early = {"answer": "early", "explanation": "", "supporting_steps": []}
+    run.step(FakeModel([call("final_answer", early, "f"), call("python", {"code": "1"}, "a"),
+                        call("shell", {}, "s")]))
+    assert run.terminal is None and run.answer is None and run.executed == [{"code": "1"}]
+    content = {m["tool_call_id"]: m["content"] for m in run.trace.messages[-3:]}
+    assert "final_answer_in_batch" in content["f"] and "unknown_tool" in content["s"]
+    assert content["a"].startswith("[step 1]")
+
+
+def test_batch_with_a_writing_tool_is_rejected_whole(tmp_path):
+    run = make(tmp_path)
+    run.tools["clean_data"] = {"type": "function", "function": {"name": "clean_data"}}
+    run.handlers["clean_data"] = run.handlers["python"]
+    run.step(FakeModel([call("python", {"code": "1"}, "a"), call("clean_data", {}, "b")]))
+    assert run.executed == [] and run.budget.steps == 1
+    assert all("multiple_tool_calls" in m["content"] for m in run.trace.messages[-2:])
 
 
 @pytest.mark.parametrize("reply", [None, call("shell", {}), call("python", "{bad"),
@@ -171,7 +194,7 @@ def test_step_nine_can_be_restored_and_truncated_tail_stays_out(tmp_path):
     assert marker not in json.dumps(messages) and messages[1]["reasoning_content"] == "think"
     assert marker in (directory / "outputs" / "step_01.txt").read_text()
     record = trace.steps(directory)[0]
-    assert record["output"]["truncated"] and record["output"]["chars"] == 500 + len(marker)
+    assert record["tool_runs"][0]["output"]["truncated"] and record["tool_runs"][0]["output"]["chars"] == 500 + len(marker)
 
 
 def test_tampered_trace_is_detected(tmp_path):

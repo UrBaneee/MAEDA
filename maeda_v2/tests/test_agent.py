@@ -7,6 +7,7 @@ from maeda_v2 import agent, budget, citations, prompt, terminal, trace
 
 from .helpers import MANUAL, make_manifest, make_sources
 from .stub_model import call, serve
+from .test_protocol import FakeModel
 from .test_sandbox import needs_image
 
 
@@ -66,8 +67,8 @@ def test_full_run(tmp_path):
     for step, sent in enumerate(seen, 1):
         assert trace.restore_request(directory / "trace", step) == json.loads(sent["body"])
     record = trace.steps(directory / "trace")[0]
-    assert record["tool_record"]["versions_loaded"] == ["v0"]
-    assert record["tool_record"]["paths_opened"] == ["/versions/v0.csv"]
+    ran = record["tool_runs"][0]["tool_record"]
+    assert ran["versions_loaded"] == ["v0"] and ran["paths_opened"] == ["/versions/v0.csv"]
     checked = load(directory / "trace", "citations.json")
     assert [c["status"] for c in checked["claims"]] == ["found"]
     assert checked["supporting_steps"] == [{"step": 1, "status": "ok"}]
@@ -91,7 +92,8 @@ def test_documents_errors_and_citation_verdicts(tmp_path):
         result = agent.run_task(task(tmp_path), config(), client, tmp_path / "out")
     assert result.terminal.state == terminal.SUCCESS  # the check never gates
     steps = trace.steps(result.directory / "trace")
-    assert [s["error_code"] for s in steps[:4]] == ["resource_denied", None, "code_error", None]
+    assert [s["tool_runs"][0]["error_code"] for s in steps[:4]] == [
+        "resource_denied", None, "code_error", None]
     assert load(result.directory / "trace", "denials.json")[0]["resource_id"].startswith("res_0")
     checked = load(result.directory / "trace", "citations.json")
     assert [c["status"] for c in checked["claims"]] == [
@@ -168,3 +170,17 @@ def test_no_sandbox_no_model_call(tmp_path):
 ])
 def test_number_matching(text, value, found):
     assert citations._contains(text, value) is found
+
+
+@needs_image
+def test_two_calls_in_one_reply_share_the_step_and_its_citations(tmp_path):
+    batch = [call("python", {"code": "print(111)"}, "a"),
+             call("python", {"code": "print(20+2)"}, "b")]
+    claims = [{"value": v, "step": 1, "locator": "x", "transform": "none"}
+              for v in ("22", "111", "7")]
+    answer = call("final_answer", {"answer": "22", "explanation": "", "supporting_steps": [1],
+                                   "claims": claims})
+    result = agent.run_task(task(tmp_path), config(), FakeModel(batch, answer), tmp_path / "out")
+    assert result.terminal.state == terminal.SUCCESS
+    checked = load(result.directory / "trace", "citations.json")
+    assert [c["status"] for c in checked["claims"]] == ["found", "literal_in_code", "not_found"]

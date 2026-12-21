@@ -8,6 +8,7 @@ from maeda_v2 import branch, budget, terminal, trace
 from maeda_v2.canon import canonical_json
 from maeda_v2.protocol import ModelCallError, RunProtocol, ToolOutcome
 
+from .stub_model import call
 from .test_protocol import PY, FakeModel, answer, drive, py
 
 
@@ -116,3 +117,14 @@ def test_the_branch_needs_a_longer_main_run(tmp_path):
     directory, _ = main_run(tmp_path, script(answer()), max_steps=10)
     with pytest.raises(ValueError):
         branch.fork(directory, tmp_path / "b", Never())
+
+
+def test_batched_steps_survive_the_fork(tmp_path):
+    two = [py("1"), call("python", {"code": "2"}, "c2")]
+    directory, _ = main_run(tmp_path, script(two, *[py()] * 11, answer()))
+    model = FakeModel(answer("ten"))
+    result = branch.fork(directory, tmp_path / "b", model)
+    assert result["answer"]["answer"] == "ten"
+    assert model.requests[0]["messages"] == trace.context_after(directory / "trace", 9)[0]
+    assert (tmp_path / "b" / "trace" / "outputs" / "step_01_2.txt").exists()
+    assert len(trace.restore_request(tmp_path / "b" / "trace", 2)["messages"]) == 4

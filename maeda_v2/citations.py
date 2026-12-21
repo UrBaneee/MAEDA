@@ -44,16 +44,26 @@ def _contains(text: str, value: str) -> bool:
 
 
 def _tool_steps(directory: Path) -> dict[int, dict]:
+    """A step number stands for every tool output of that step. Output of a failed
+    call is not evidence next to a successful one; the step is an error step only
+    if all its calls failed."""
     found = {}
     for record in trace.steps(directory):
-        if "tool" not in record:
+        runs = record.get("tool_runs")
+        if not runs:
             continue
-        info = record["output"]
-        text = (directory / info["file"]).read_text(encoding="utf-8")[:info["shown_chars"]]
-        code = ""
-        if record["tool"] == "python" and record["error_code"] != "invalid_arguments":
-            code = json.loads(record["tool_calls"][0]["function"]["arguments"])["code"]
-        found[record["step"]] = {"output": text, "code": code, "error": record["error_code"]}
+        outputs, code = [], []
+        for run in runs:
+            if run["error_code"] is None:
+                info = run["output"]
+                text = (directory / info["file"]).read_text(encoding="utf-8")
+                outputs.append(text[:info["shown_chars"]])
+            if run["tool"] == "python" and run["error_code"] != "invalid_arguments":
+                call = record["tool_calls"][run["call_index"]]
+                code.append(json.loads(call["function"]["arguments"])["code"])
+        errors = [run["error_code"] for run in runs]
+        found[record["step"]] = {"output": "\n".join(outputs), "code": "\n".join(code),
+                                 "error": errors[0] if all(errors) else None}
     return found
 
 

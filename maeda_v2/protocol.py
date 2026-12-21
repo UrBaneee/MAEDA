@@ -1,4 +1,7 @@
-"""One step = one model reply, with at most one tool call.
+"""One step = one model reply.
+
+Several calls in one reply run in order within that step only if all of them are
+read-only (handoff 2.7 #42); `final_answer` is then not accepted among them.
 
 This module owns step counting, the budget, tool dispatch and how a run ends.
 The ReAct loop, prompts, real tools and the model client are T2: a caller does
@@ -20,6 +23,10 @@ from .canon import canonical_json, sha256_json
 from .registry import ManifestError, ResourceDenied
 from .sandbox.runner import SandboxUnavailable
 from .trace import Trace
+
+
+# Tools that change nothing a later call of the same reply could depend on.
+BATCHABLE = frozenset({"python", "read_document", "search_documents", "read_chunks"})
 
 
 class ModelCallError(Exception):
@@ -149,12 +156,33 @@ class RunProtocol:
             self.trace.add_message({"role": "user", "content":
                                     "Call one tool. Use final_answer when you are done."})
             return None
-        if len(calls) > 1:  # reject the whole batch; execute nothing
+        if len(calls) > 1:
+            return self._batch(calls, forced, record)
+        return self._one(calls[0], forced, record)
+
+    def _batch(self, calls: list, forced: bool, record: dict) -> dict | None:
+        names = [(c.get("function") or {}).get("name") for c in calls]
+        alone = [n for n in names
+                 if n in self.tools and n != final_answer.TOOL_NAME and n not in BATCHABLE]
+        if forced or alone:  # reject the whole batch; execute nothing
+            detail = (f"{alone[0]} must be the only call in its reply" if alone
+                      else "one tool call per reply")
             for call in calls:
                 self._error(call, "multiple_tool_calls",
-                            "one tool call per reply; none of them was executed", record)
+                            detail + "; none of them was executed", record)
             return None
-        call = calls[0]
+        for call, name in zip(calls, names):
+            if name == final_answer.TOOL_NAME:  # written before its results were seen
+                self._error(call, "final_answer_in_batch",
+                            "not accepted: send final_answer on its own, after seeing the results",
+                            record)
+                continue
+            end = self._one(call, forced, record)
+            if end is not None:
+                return end
+        return None
+
+    def _one(self, call: dict, forced: bool, record: dict) -> dict | None:
         name = (call.get("function") or {}).get("name")
         if name not in self.tools or (forced and name != final_answer.TOOL_NAME):
             self._error(call, "unknown_tool", f"{str(name)[:80]!r} is not available now", record)
@@ -191,10 +219,13 @@ class RunProtocol:
         except Exception as exc:  # noqa: BLE001 - a defect in a tool ends the run
             record["tool_exception"] = f"{type(exc).__name__}: {exc}"[:500]
             return {"pipeline": f"tool_exception:{type(exc).__name__}"}
-        view, info = self.trace.model_view(f"step_{record['step']:02d}", outcome.content,
+        runs = record.setdefault("tool_runs", [])
+        label = f"step_{record['step']:02d}" + (f"_{len(runs) + 1}" if runs else "")
+        view, info = self.trace.model_view(label, outcome.content,
                                            outcome.output_limit or self.output_limit)
-        record.update(tool=name, output=info, tool_record=outcome.record,
-                      error_code=outcome.error_code)
+        runs.append({"call_index": record["tool_calls"].index(call), "tool": name,
+                     "output": info, "tool_record": outcome.record,
+                     "error_code": outcome.error_code})
         self._reply(call, f"[step {record['step']}]\n{view}")  # the number to cite
         if outcome.kernel_rebuilt:
             self.budget.kernel_rebuilds += 1

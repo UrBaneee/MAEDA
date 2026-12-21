@@ -74,9 +74,8 @@ def _forced_step(header, main_trace, records, directory, client, at, guardrail):
     trace = Trace(directory)
     for record in prior:  # so that any step of the branch can be rebuilt
         trace.add_step(record)
-        if "output" in record:
-            shutil.copyfile(main_trace / record["output"]["file"],
-                            directory / record["output"]["file"])
+        for ran in record.get("tool_runs") or []:
+            shutil.copyfile(main_trace / ran["output"]["file"], directory / ran["output"]["file"])
     run = RunProtocol(model=header["model"], sampling_params=params, tools=[], handlers={},
                       budget=budget, trace=trace, initial_messages=messages,
                       output_limit_chars=1, guardrail=guardrail)
