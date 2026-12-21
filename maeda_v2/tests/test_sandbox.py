@@ -258,3 +258,14 @@ for c in (duckdb, duckdb.connect()):
     print(c.sql("select current_setting('enable_progress_bar')").fetchall())
 """)
     assert out == "[(False,)]\n" * 2
+
+
+@needs_image
+def test_numpy_scalars_show_as_plain_numbers(shared):
+    box, _, _ = shared
+    out = run(box, """
+import numpy as np, pandas as pd
+print(pd.Series([10.0, 20.0]).sum(), [np.int64(3), np.float64(0.5)], np.bool_(True))
+pd.Series([1, 2]).sum()
+""")
+    assert out == "30.0 [3, 0.5] True\n3\n"

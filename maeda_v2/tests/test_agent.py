@@ -61,8 +61,7 @@ def test_full_run(tmp_path):
     assert str(tmp_path) not in json.dumps(first)
     assert [t["function"]["name"] for t in first["tools"]] == [
         "python", "read_document", "final_answer"]
-    assert json.loads(seen[1]["body"])["messages"][-1]["content"] == (
-        "[step 1]\nnp.float64(30.0)\n")  # the type name is not read as a number
+    assert json.loads(seen[1]["body"])["messages"][-1]["content"] == "[step 1]\n30.0\n"
 
     for step, sent in enumerate(seen, 1):
         assert trace.restore_request(directory / "trace", step) == json.loads(sent["body"])

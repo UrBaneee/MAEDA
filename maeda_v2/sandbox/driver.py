@@ -148,6 +148,10 @@ def _handle(request, watch):
 
 
 def main():
+    import numpy
+    # numpy 2 shows scalars as `np.float64(30.0)`; an answer copied from that is
+    # misread by scorers that take the first number. Show the plain number.
+    numpy.set_printoptions(legacy="1.25")
     _globals.update(load_version=load_version, list_versions=list_versions)
     watch = _start_watch()
     _out.write(json.dumps({"ready": True}) + "\n")
