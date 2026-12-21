@@ -5,7 +5,10 @@ protocol "1") and V.2 (K1-K13, constraint contract "1"). The execution contract
 "2" is 2.7 #27 (J.3). This is the only module in `maeda_v2` that may spell these
 names. A change needs a proposal, the affected owners and a new version.
 
-SHA-256 of the frozen lines: S1-S18 735498a5...2f2e, K1-K13 81b0d1e2...4e4d.
+S15 was extended by one health key, `rule_fallback_allowed` (user agreed
+2026-12-21, appendix Y.6 text unchanged).
+
+SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 81b0d1e2...4e4d.
 """
 from __future__ import annotations
 
@@ -52,6 +55,7 @@ RESPONSE_KEYS = (
 )
 HEALTH_KEYS = (
     "call_protocol_version", "cleaner_build", "planner_config_fingerprint", "strict_run_id",
+    "rule_fallback_allowed",  # S15
     "constraint_contract_version",  # K12
     "execution_contract_version",  # J.3 H14
 )

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -39,7 +40,7 @@ def test_role_client_uses_its_own_key(tmp_path):
 
 
 V2 = {"status": "ok", "execution_contract_version": "2", "call_protocol_version": "1",
-      "constraint_contract_version": "1", "strict_run_id": True,
+      "constraint_contract_version": "1", "strict_run_id": True, "rule_fallback_allowed": False,
       "planner_config_fingerprint": "f",
       "cleaner_build": {"commit": "c", "dirty": False, "code_sha256": "s"}}
 V1 = {"status": "ok", "quality_contract_version": "2"}
@@ -51,5 +52,12 @@ def test_health_of_both_cleaners():
     for key in V2:
         assert health.problems("v2", {k: v for k, v in V2.items() if k != key}), key
     for key, value in (("execution_contract_version", "1"), ("strict_run_id", False),
+                       ("rule_fallback_allowed", True), ("rule_fallback_allowed", 0.5),
                        ("cleaner_build", {"commit": "c"}), ("planner_config_fingerprint", "")):
         assert health.problems("v2", {**V2, key: value}), key
+
+
+def test_service_environment_matches_what_the_check_requires():
+    lines = (Path(health.__file__).parent / "cleaner_service.env").read_text().splitlines()
+    env = dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+    assert env == {"CLEANER_STRICT_RUN_ID": "1", "CLEANER_NO_RULE_FALLBACK": "1"}

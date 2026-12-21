@@ -23,7 +23,8 @@ def problems(system: str, health: dict) -> list[str]:
     expected = {"execution_contract_version": names.EXECUTION_CONTRACT_VERSION,
                 "call_protocol_version": names.CALL_PROTOCOL_VERSION,
                 "constraint_contract_version": names.CONSTRAINT_CONTRACT_VERSION,
-                "strict_run_id": True}
+                "strict_run_id": True,
+                "rule_fallback_allowed": False}
     found += [f"{key} must be {value!r}, got {health[key]!r}"
               for key, value in expected.items()
               if key in health and health[key] != value]

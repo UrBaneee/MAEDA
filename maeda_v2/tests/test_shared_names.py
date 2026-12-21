@@ -37,7 +37,7 @@ FROZEN = {
                        "calls_without_usage", "attempts_failed", "models"),
     "CLEANER_BUILD_KEYS": ("commit", "dirty", "code_sha256"),
     "HEALTH_KEYS": ("call_protocol_version", "cleaner_build", "planner_config_fingerprint",
-                    "strict_run_id", "constraint_contract_version",
+                    "strict_run_id", "rule_fallback_allowed", "constraint_contract_version",
                     "execution_contract_version"),
     # S10, K5, K6
     "ERR_PLANNING_FAILED": "planning_failed",
