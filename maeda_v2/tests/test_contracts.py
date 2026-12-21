@@ -111,3 +111,8 @@ def test_names_from_appendix_m():
     one = n.cache_key(intent={"dataset_path": "/a/v0.csv", "q": 1}, **key)
     assert one == n.cache_key(intent={"dataset_path": "/b/v0.csv", "q": 1}, **key)
     assert one != n.cache_key(intent={"dataset_path": "/a/v0.csv", "q": 2}, **key)
+    changed = {"dataset_path": "/a/v0.csv", "q": 1, "constraints": {"permissions": {}}}
+    assert one != n.cache_key(intent=changed, **key)
+    for dirty in (True, None):
+        with pytest.raises(ValueError):
+            n.cache_key(intent=None, **{**key, "cleaner_build": {"commit": None, "dirty": dirty}})

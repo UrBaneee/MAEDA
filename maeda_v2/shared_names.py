@@ -1,7 +1,7 @@
 """Names MAEDA shares with the Data Cleaner.
 
-NOT FROZEN. This follows handoff V2 appendix M, a proposal with changes under
-discussion. It is the only module in `maeda_v2` that may spell these names, so
+NOT FROZEN. This follows the candidates in handoff V2 appendix P (proposal M as
+amended by O, and T4a proposal N). It is the only module in `maeda_v2` that may spell these names, so
 the frozen version replaces one file. The execution-contract version is the
 exception: frozen (2.7 #27, J.3).
 """
@@ -60,6 +60,9 @@ ERR_RUN_IN_PROGRESS = "run_in_progress"
 ERR_RUN_ID_IN_USE = "run_id_in_use"
 ERR_RUN_INCOMPLETE = "run_incomplete"
 ERR_PATH_NOT_ALLOWED = "path_not_allowed"
+ERR_INVALID_CONSTRAINTS = "invalid_constraints"
+ERR_PERMISSION_VIOLATION = "permission_violation"
+CONSTRAINT_CONTRACT_VERSION = "1"
 PLANNING_FAILED_REASONS = (
     "budget_exhausted", "invalid_json", "plan_validation", "provider_error",
 )
@@ -80,9 +83,10 @@ NULL_RATIO_KEY = "null_ratio"
 # M.5 cache key
 def cache_key(*, input_sha256: str, input_name: str, intent: dict | None, planner_mode: str,
               max_rounds: int, quality_contract_version: str, cleaner_build: dict,
-              planner_config_fingerprint: str, t4a: dict | None = None) -> str:
-    if cleaner_build.get("dirty"):
-        raise ValueError("a dirty Cleaner build is never cached")
+              planner_config_fingerprint: str) -> str:
+    """`intent` carries the whole T4a `constraints` block."""
+    if cleaner_build.get("dirty") is not False:
+        raise ValueError("only a Cleaner build known to be clean is cached")
     if intent is not None and "dataset_path" in intent:
         intent = {**intent, "dataset_path": input_name}
     return sha256_json({
@@ -93,5 +97,4 @@ def cache_key(*, input_sha256: str, input_name: str, intent: dict | None, planne
         "call_protocol_version": CALL_PROTOCOL_VERSION,
         "cleaner_build": cleaner_build,
         "planner_config_fingerprint": planner_config_fingerprint,
-        "t4a": t4a,
     })

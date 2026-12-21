@@ -41,6 +41,8 @@ _TABLE = {
     names.ERR_RUN_INCOMPLETE: RECOVERABLE,
     names.ERR_RUN_ID_IN_USE: MCP,
     names.ERR_PATH_NOT_ALLOWED: MCP,
+    names.ERR_INVALID_CONSTRAINTS: MCP,  # MAEDA validates first, so this is a defect
+    names.ERR_PERMISSION_VIOLATION: MCP,
     "contract_violation": MCP,
     "connection": MCP,
 }
