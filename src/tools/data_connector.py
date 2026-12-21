@@ -402,14 +402,14 @@ def _build_llm():
         return ChatAnthropic(
             model=settings.llm_model,
             temperature=0.0,
-            max_tokens=256,
+            max_tokens=settings.max_tokens_per_call,
             api_key=settings.anthropic_api_key or "sk-no-key",
         )
     from langchain_openai import ChatOpenAI
     return ChatOpenAI(
         model=settings.llm_model,
         temperature=0.0,
-        max_tokens=256,
+        max_tokens=settings.max_tokens_per_call,
         api_key=settings.openai_api_key or "sk-no-key",
     )
 
