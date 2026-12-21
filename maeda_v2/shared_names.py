@@ -1,9 +1,11 @@
 """Names MAEDA shares with the Data Cleaner.
 
-NOT FROZEN. This follows the candidates in handoff V2 appendix P (proposal M as
-amended by O, and T4a proposal N). It is the only module in `maeda_v2` that may spell these names, so
-the frozen version replaces one file. The execution-contract version is the
-exception: frozen (2.7 #27, J.3).
+FROZEN by handoff V2 2.7 #34. The binding text is appendix V: V.1 (S1-S18, call
+protocol "1") and V.2 (K1-K13, constraint contract "1"). The execution contract
+"2" is 2.7 #27 (J.3). This is the only module in `maeda_v2` that may spell these
+names. A change needs a proposal, the affected owners and a new version.
+
+SHA-256 of the frozen lines: S1-S18 735498a5...2f2e, K1-K13 81b0d1e2...4e4d.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from .canon import sha256_json
 EXECUTION_CONTRACT_VERSION = "2"  # frozen
 CALL_PROTOCOL_VERSION = "1"
 
-# M.1 identifiers
+# S1 identifiers
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _RUN_UID_RE = re.compile(r"^[0-9a-f]{32}$")
 CHILD_TOOLS = {
@@ -42,7 +44,7 @@ def child_run_id(parent: str, op: str) -> str:
     return f"{parent}_{op}"
 
 
-# M.4 parameters, response keys, error codes
+# S8-S11, S15 parameters, response and health keys, error codes
 PLANNING_BUDGET_PARAM = "planning_budget_s"
 RESPONSE_KEYS = (
     "call_protocol_version", "request_sha256", "replayed", "cleaner_build",
@@ -50,7 +52,11 @@ RESPONSE_KEYS = (
 )
 HEALTH_KEYS = (
     "call_protocol_version", "cleaner_build", "planner_config_fingerprint", "strict_run_id",
+    "constraint_contract_version",  # K12
+    "execution_contract_version",  # J.3 H14
 )
+ROW_MAP_KEYS = ("path", "sha256", "kind")
+CLEANER_BUILD_KEYS = ("commit", "dirty", "code_sha256")
 LLM_USAGE_KEYS = (
     "calls", "prompt_tokens", "cached_prompt_tokens", "completion_tokens",
     "calls_without_usage", "attempts_failed", "models",
@@ -62,12 +68,37 @@ ERR_RUN_INCOMPLETE = "run_incomplete"
 ERR_PATH_NOT_ALLOWED = "path_not_allowed"
 ERR_INVALID_CONSTRAINTS = "invalid_constraints"
 ERR_PERMISSION_VIOLATION = "permission_violation"
-CONSTRAINT_CONTRACT_VERSION = "1"
 PLANNING_FAILED_REASONS = (
     "budget_exhausted", "invalid_json", "plan_validation", "provider_error",
 )
 
-# M.6 data-version record
+# K1-K3, K8, K11 column permissions and unit-price rules
+CONSTRAINT_CONTRACT_VERSION = "1"
+CONSTRAINTS_KEY = "constraints"
+CONSTRAINTS_KEYS = ("constraint_contract_version", "permissions", "unit_price_rules")
+PERMISSION_KEYS = ("write_columns", "row_removal", "schema_change")
+ROW_REMOVAL_KINDS = ("exact_duplicate", "other")
+UNIT_PRICE_RULE_KEYS = (
+    "rule_id", "amount_column", "quantity_column", "group_by", "reference",
+    "relative_tolerance", "min_group_rows", "min_consistent_share",
+)
+UNIT_PRICE_REFERENCE = "group_median"
+ENFORCEMENT_KEY = "constraint_enforcement"
+ENFORCEMENT_KEYS = (
+    "constraint_contract_version", "enforced", "permissions", "blocked", "rule_results",
+)
+BLOCKED_KEYS = ("step_id", "mcp_tool", "effect", "reason", "columns")
+BLOCKED_EFFECTS = ("step_skipped", "columns_excluded")
+BLOCKED_REASONS = (
+    "column_not_writable", "row_removal_not_allowed", "schema_change_not_allowed",
+)
+RULE_RESULT_KEYS = (
+    "rule_id", "status", "rows_checked", "rows_unchecked", "rows_flagged",
+    "rows_repaired", "flags_path",
+)
+RULE_STATUSES = ("checked", "unverifiable")
+
+# S18 data-version record
 VERSION_SCHEMA = "1"
 VERSION_CLEANER_FIELDS = (
     "clean_call_id", "cache_hit", "source_clean_call_id", "cleaner_run_ids",
@@ -76,15 +107,17 @@ VERSION_CLEANER_FIELDS = (
 )
 CLEAN_OUTCOMES = ("published", "no_change", "failed", "unknown")
 
-# M.7
+# S17
 NULL_RATIO_KEY = "null_ratio"
 
 
-# M.5 cache key
+# S16 cache key
 def cache_key(*, input_sha256: str, input_name: str, intent: dict | None, planner_mode: str,
               max_rounds: int, quality_contract_version: str, cleaner_build: dict,
               planner_config_fingerprint: str) -> str:
     """`intent` carries the whole T4a `constraints` block."""
+    if max_rounds != 1:
+        raise ValueError("max_rounds is fixed at 1")
     if cleaner_build.get("dirty") is not False:
         raise ValueError("only a Cleaner build known to be clean is cached")
     if intent is not None and "dataset_path" in intent:

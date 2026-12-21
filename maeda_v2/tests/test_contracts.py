@@ -101,7 +101,7 @@ def test_run_header():
             run_header.build(**header_fields(**bad))
 
 
-def test_names_from_appendix_m():
+def test_cache_key_and_identifiers():
     uid = n.new_run_uid()
     parent = n.clean_call_id(uid, 1)
     for op in n.CHILD_TOOLS:
