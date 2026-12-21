@@ -257,3 +257,64 @@ def test_forced_step_without_a_valid_answer_is_incomplete(tmp_path):
     run.step(FakeModel([final("", "a"), final(" ", "b")]))
     assert (run.terminal.state, run.terminal.detail) == (terminal.INCOMPLETE, "step_limit")
     assert run.answer is None and run.final_answers["valid"] == 0
+
+
+CLEAN = {"type": "function", "function": {"name": "clean_data"}}
+
+
+def forced_on(tmp_path, reject=0, max_steps=20):
+    """A protocol in force_on with a stand-in clean_data that rejects the first
+    `reject` argument sets."""
+    seen = []
+
+    def clean(args):
+        seen.append(args)
+        bad = len(seen) <= reject
+        return ToolOutcome("cleaned", error_code="invalid_arguments" if bad else None)
+
+    limits = budget.Limits(max_tokens=10**7, max_cost_usd=10, final_reserve_tokens=0,
+                           final_reserve_usd=0, max_output_tokens=10, wall_clock_guard_s=600,
+                           max_steps=max_steps)
+    run = RunProtocol(model="fake", sampling_params={}, tools=[PY, CLEAN],
+                      handlers={"python": lambda a: ToolOutcome("ok"), "clean_data": clean},
+                      budget=budget.Budget(limits, budget.Prices(1, 1, 1)),
+                      trace=trace.Trace(tmp_path / "trace"), output_limit_chars=100,
+                      initial_messages=[{"role": "user", "content": "q"}], first_tool="clean_data")
+    return run, seen
+
+
+def listed(request):
+    return [t["function"]["name"] for t in request["tools"]]
+
+
+def test_force_on_lists_only_clean_data_first(tmp_path):
+    run, seen = forced_on(tmp_path)
+    model = FakeModel(call("clean_data", {"n": 1}, "a"), answer())
+    drive(run, model)
+    assert listed(model.requests[0]) == ["clean_data"] and model.requests[0]["tool_choice"] == "auto"
+    assert listed(model.requests[1]) == ["python", "clean_data", "final_answer"]
+    assert not run.cleaning_arm_invalid and seen == [{"n": 1}]
+
+
+def test_force_on_runs_only_the_first_of_two_clean_calls(tmp_path):
+    run, seen = forced_on(tmp_path)
+    run.step(FakeModel([call("clean_data", {"n": 1}, "a"), call("clean_data", {"n": 2}, "b")]))
+    assert seen == [{"n": 1}] and run.budget.steps == 1
+    assert "only the first" in run.trace.messages[-2]["content"]
+    assert trace.steps(run.trace.directory)[0]["first_call"]["calls"] == 2
+
+
+@pytest.mark.parametrize("replies,invalid,reject", [
+    ([None, py(), call("clean_data", {}, "a")], False, 0),
+    ([None, py(), answer()], True, 0),
+    ([call("clean_data", {}, "a")] * 3, False, 2),
+    ([call("clean_data", {}, "a")] * 3, True, 3),
+])
+def test_force_on_asks_three_times_at_most(tmp_path, replies, invalid, reject):
+    run, _ = forced_on(tmp_path, reject)
+    model = FakeModel(*replies, answer())
+    assert drive(run, model).state == terminal.SUCCESS
+    assert [listed(r) == ["clean_data"] for r in model.requests[:4]] == [True] * 3 + [False]
+    assert run.cleaning_arm_invalid is invalid and run.answer is not None
+    result = json.loads((tmp_path / "trace" / "result.json").read_text())
+    assert result["cleaning_arm_invalid"] is invalid

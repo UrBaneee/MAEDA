@@ -49,6 +49,10 @@ def fork(main_dir, out_dir, client, *, at: int = 10, guardrail=None) -> dict:
     records = steps(trace_dir) if (trace_dir / "steps.jsonl").exists() else []
 
     final_answers = None
+    cleaning_arm_invalid = scoring.get("cleaning_arm_invalid", False)
+    if len(records) >= at:  # as of the fork, not as the longer run ended
+        notes = [r["first_call"] for r in records[:at - 1] if "first_call" in r]
+        cleaning_arm_invalid = bool(notes) and not any(n["obtained"] for n in notes)
     if len(records) < at:  # ended within the first at-1 steps
         source, spend = "main_run_had_ended", 0.0
         terminal, answer = scoring["terminal"], scoring["answer"]
@@ -59,7 +63,8 @@ def fork(main_dir, out_dir, client, *, at: int = 10, guardrail=None) -> dict:
     result = {**{k: scoring[k] for k in
                  ("run_uid", "benchmark", "question_id", "trial", "arm")},
               "step_branch": at, "source": source, "new_spend_usd": spend,
-              "terminal": terminal, "answer": answer, "final_answers": final_answers}
+              "terminal": terminal, "answer": answer, "final_answers": final_answers,
+              "cleaning_arm_invalid": cleaning_arm_invalid}
     (out_dir / "scoring.json").write_text(canonical_json(result), encoding="utf-8")
     return result
 

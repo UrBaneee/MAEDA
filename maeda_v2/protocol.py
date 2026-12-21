@@ -3,6 +3,7 @@
 Several calls in one reply run in order within that step only if all of them are
 read-only (handoff 2.7 #42); `final_answer` is then not accepted among them.
 In the forced step the first `final_answer` with valid arguments is taken.
+With `first_tool` (force_on) the first request lists only that tool.
 
 This module owns step counting, the budget, tool dispatch and how a run ends.
 The ReAct loop, prompts, real tools and the model client are T2: a caller does
@@ -30,6 +31,9 @@ from .trace import Trace
 BATCHABLE = frozenset({"python", "read_document", "search_documents", "read_chunks"})
 
 
+FIRST_TOOL_REQUESTS = 3
+
+
 class ModelCallError(Exception):
     def __init__(self, message: str, attempts: list | None = None):
         super().__init__(message)
@@ -52,13 +56,17 @@ class RunProtocol:
                  handlers: dict[str, Callable[[dict], ToolOutcome]], budget: Budget,
                  trace: Trace, initial_messages: list[dict], output_limit_chars: int,
                  guardrail: Callable[[dict], tuple[str, list[str]]] | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 first_tool: str | None = None):
         self.model, self.params = model, dict(sampling_params)
         reserved = {"model", "messages", "tools", "tool_choice", "parallel_tool_calls"}
         if reserved & set(self.params):
             raise ValueError(f"sampling params may not set {reserved & set(self.params)}")
         self.tools = {t["function"]["name"]: t for t in tools}
         self.tools[final_answer.TOOL_NAME] = final_answer.TOOL_SCHEMA
+        if first_tool is not None and first_tool not in self.tools:
+            raise ValueError(f"first tool {first_tool!r} is not one of the tools")
+        self.first_tool, self.first_attempts, self.first_done = first_tool, 0, False
         self.handlers, self.budget, self.trace = handlers, budget, trace
         self.guardrail, self.output_limit = guardrail, output_limit_chars
         self.clock, self.started = clock, clock()
@@ -71,16 +79,28 @@ class RunProtocol:
         self.rejected_draft = False
         self.final_answers: dict | None = None  # what the forced step sent
 
+    @property
+    def cleaning_arm_invalid(self) -> bool:
+        """force_on ran without its first call. The result is kept and marked."""
+        return self.first_tool is not None and not self.first_done
+
+    def _asking_first(self) -> bool:
+        return self.cleaning_arm_invalid and self.first_attempts < FIRST_TOOL_REQUESTS
+
     def _finish(self, **kw) -> None:
         self.terminal = terminal.resolve(rejected_draft=self.rejected_draft, **kw)
         self.trace.write_json("result.json", {
             "terminal": self.terminal.as_dict(), "answer": self.answer,
             "guardrail_status": self.guardrail_status,
             "guardrail_rounds": self.guardrail_rounds, "final_answers": self.final_answers,
+            "cleaning_arm_invalid": self.cleaning_arm_invalid,
             "budget": self.budget.snapshot(), "charges": self.budget.charges})
 
     def request(self, forced: bool) -> dict:
-        names = [final_answer.TOOL_NAME] if forced else list(self.tools)
+        if forced:
+            names = [final_answer.TOOL_NAME]
+        else:  # the single tool is listed, not named in tool_choice
+            names = [self.first_tool] if self._asking_first() else list(self.tools)
         choice = ({"type": "function", "function": {"name": final_answer.TOOL_NAME}}
                   if forced else "auto")
         return {**self.params, "model": self.model, "messages": list(self.trace.messages),
@@ -153,6 +173,8 @@ class RunProtocol:
     def _dispatch(self, calls: list, forced: bool, record: dict) -> dict | None:
         """Returns the keyword arguments of `_finish`, or None to continue."""
         record["tool_calls"] = calls
+        if not forced and self._asking_first():
+            return self._first(calls, record)
         if not calls:
             record["no_tool_call"] = True
             self.trace.add_message({"role": "user", "content":
@@ -163,6 +185,31 @@ class RunProtocol:
         if len(calls) > 1:
             return self._batch(calls, record)
         return self._one(calls[0], False, record)
+
+    def _first(self, calls: list, record: dict) -> dict | None:
+        """Only the first call of the listed tool runs. It counts once it ran
+        with arguments the tool accepted, whatever came of it."""
+        self.first_attempts += 1
+        targets = [c for c in calls
+                   if (c.get("function") or {}).get("name") == self.first_tool]
+        record["first_call"] = note = {"tool": self.first_tool, "attempt": self.first_attempts,
+                                       "calls": len(targets), "obtained": False}
+        for call in calls:
+            if targets and call is targets[0]:
+                continue
+            if call in targets:
+                self._reply(call, f"Not executed: only the first {self.first_tool} call is run.")
+            else:
+                self._error(call, "unknown_tool", "not available now", record)
+        if not calls:
+            record["no_tool_call"] = True
+            self.trace.add_message({"role": "user", "content": f"Call {self.first_tool}."})
+        if not targets:
+            return None
+        end = self._one(targets[0], False, record)
+        runs = record.get("tool_runs")
+        note["obtained"] = self.first_done = bool(runs) and runs[0]["error_code"] != "invalid_arguments"
+        return end
 
     def _forced(self, calls: list, record: dict) -> dict | None:
         """Nothing but an answer counts now. Of several, the first one in output

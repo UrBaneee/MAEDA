@@ -134,3 +134,16 @@ def test_two_answers_in_the_forced_branch_step(tmp_path):
     directory, _ = main_run(tmp_path, script(*[py()] * 12, answer()))
     result = branch.fork(directory, tmp_path / "b", FakeModel([answer("first"), answer("second")]))
     assert result["answer"]["answer"] == "first" and result["final_answers"]["differ"]
+
+
+@pytest.mark.parametrize("obtained_at_step,invalid", [(2, False), (12, True), (None, True)])
+def test_branch_judges_the_first_call_as_of_the_fork(tmp_path, obtained_at_step, invalid):
+    directory, _ = main_run(tmp_path, script(*[py()] * 12, answer()))
+    records = trace.steps(directory / "trace")
+    for record in records:
+        if record["step"] in (1, obtained_at_step):
+            record["first_call"] = {"obtained": record["step"] == obtained_at_step}
+    (directory / "trace" / "steps.jsonl").write_text(
+        "".join(canonical_json(r) + "\n" for r in records))
+    result = branch.fork(directory, tmp_path / "b", FakeModel(answer("ten")))
+    assert result["cleaning_arm_invalid"] is invalid

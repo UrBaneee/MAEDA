@@ -56,6 +56,7 @@ class RunResult:
     directory: Path
     terminal: terminal.Terminal
     answer: dict | None
+    cleaning_arm_invalid: bool = False
 
 
 def _code_identity() -> dict:
@@ -113,6 +114,7 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
         "run_uid": run_uid, "benchmark": task.benchmark, "question_id": task.question_id,
         "trial": task.trial, "arm": task.arm, "step_branch": config.limits.max_steps,
         "terminal": result.terminal.as_dict(),
+        "cleaning_arm_invalid": result.cleaning_arm_invalid,
         "answer": scored}), encoding="utf-8")
     return result
 
@@ -153,4 +155,4 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
         trace.write_json("denials.json", bundle.registry.denials)
     if run.answer is not None:
         trace.write_json("citations.json", citations.check(trace.directory, run.answer))
-    return RunResult(directory, run.terminal, run.answer)
+    return RunResult(directory, run.terminal, run.answer, run.cleaning_arm_invalid)
