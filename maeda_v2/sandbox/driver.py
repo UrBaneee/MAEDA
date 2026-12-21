@@ -6,8 +6,10 @@ the tmpfs. This keeps the protocol intact by accident, not against an attacker:
 the container is the boundary.
 """
 import ast
+import ctypes
 import json
 import os
+import struct
 import sys
 import traceback
 
@@ -20,13 +22,46 @@ _null = os.open(os.devnull, os.O_RDONLY)
 os.dup2(_null, 0)
 
 _globals = {"__name__": "__main__"}
-_loaded, _opened = [], []
+_loaded = []
+
+# The record of opened data files comes from the kernel (inotify), so it also
+# covers native readers such as DuckDB and subprocesses; a Python audit hook
+# does not see those.
+_IN_OPEN, _IN_Q_OVERFLOW, _IN_ISDIR = 0x20, 0x4000, 0x40000000
+_libc = ctypes.CDLL(None, use_errno=True)
+_watched = {}
 
 
-def _audit(event, args):
-    if event == "open" and args and isinstance(args[0], str) and args[0].startswith(DATA_ROOTS):
-        if args[0] not in _opened:
-            _opened.append(args[0])
+def _start_watch():
+    fd = _libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "inotify is not available")
+    for root in DATA_ROOTS:
+        for folder, _, _ in os.walk(root.rstrip("/")):
+            watch = _libc.inotify_add_watch(fd, os.fsencode(folder), _IN_OPEN)
+            if watch < 0:
+                raise OSError(ctypes.get_errno(), f"cannot watch {folder}")
+            _watched[watch] = folder
+    return fd
+
+
+def _drain(fd):
+    """Data files opened since the last drain, in first-open order; and whether
+    the kernel dropped events."""
+    opened, overflow = {}, False
+    while True:
+        try:
+            events = os.read(fd, 1 << 16)
+        except BlockingIOError:
+            return list(opened), overflow
+        offset = 0
+        while offset < len(events):
+            watch, mask, _, length = struct.unpack_from("iIII", events, offset)
+            name = events[offset + 16:offset + 16 + length].rstrip(b"\0")
+            offset += 16 + length
+            overflow = overflow or bool(mask & _IN_Q_OVERFLOW)
+            if name and not mask & _IN_ISDIR and watch in _watched:
+                opened[os.path.join(_watched[watch], os.fsdecode(name))] = None
 
 
 def list_versions():
@@ -73,14 +108,14 @@ def _run_cell(code):
             print(repr(value))
 
 
-def _handle(request):
+def _handle(request, watch):
     capture = open(os.memfd_create("cell-output"), "w+b")
     os.dup2(capture.fileno(), 1)
     os.dup2(capture.fileno(), 2)
     sys.stdout = open(1, "w", encoding="utf-8", errors="replace", buffering=1, closefd=False)
     sys.stderr = sys.stdout
     _loaded.clear()
-    _opened.clear()
+    _drain(watch)
     reply = {"id": request["id"], "error": False}
     try:
         if request["op"] == "profile":
@@ -98,19 +133,20 @@ def _handle(request):
         reply["output"] = capture.read(OUTPUT_CAP).decode("utf-8", errors="replace")
     except BaseException:  # noqa: B036 - the cell may have broken stdout
         total, reply["output"], reply["error"] = 0, "output could not be read", True
-    reply.update(total_bytes=total, capped=total > OUTPUT_CAP,
-                 versions_loaded=list(_loaded), paths_opened=list(_opened))
+    opened, overflow = _drain(watch)
+    reply.update(total_bytes=total, capped=total > OUTPUT_CAP, versions_loaded=list(_loaded),
+                 paths_opened=opened, paths_incomplete=overflow)
     capture.close()
     return reply
 
 
 def main():
     _globals.update(load_version=load_version, list_versions=list_versions)
-    sys.addaudithook(_audit)
+    watch = _start_watch()
     _out.write(json.dumps({"ready": True}) + "\n")
     _out.flush()
     for line in _in:
-        _out.write(json.dumps(_handle(json.loads(line))) + "\n")
+        _out.write(json.dumps(_handle(json.loads(line), watch)) + "\n")
         _out.flush()
 
 

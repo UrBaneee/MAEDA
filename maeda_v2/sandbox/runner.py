@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 LABEL = "maeda_v2_sandbox"
+# maeda-v2-sandbox:1, built from ./Dockerfile on the V2 machine (linux/arm64).
+# A rebuild gives a new ID: change it here and rerun the isolation tests.
+FORMAL_IMAGE_ID = "sha256:8cdf8539d9ec248e2a136a74dcf96f8d76d797ba11bddb7059e58fa5b25fa81a"
 _DRIVER = (Path(__file__).with_name("driver.py")).read_text(encoding="utf-8")
 _MAX_REPLY_BYTES = 16_000_000
 
@@ -45,7 +48,8 @@ class CellResult:
     capped: bool = False
     is_error: bool = False
     versions_loaded: list = field(default_factory=list)
-    paths_opened: list = field(default_factory=list)
+    paths_opened: list = field(default_factory=list)  # data files, any reader
+    paths_incomplete: bool = False  # the kernel dropped file events
     lost: str | None = None  # "timeout" | "oom" | "crashed": kernel rebuilt, variables gone
 
 
@@ -143,7 +147,8 @@ class Sandbox:
                 output=f"The session was lost ({exc.cause}) and restarted. All variables are "
                        "gone; load the data again.", is_error=True, lost=exc.cause)
         return CellResult(reply["output"], reply["total_bytes"], reply["capped"], reply["error"],
-                          reply["versions_loaded"], reply["paths_opened"])
+                          reply["versions_loaded"], reply["paths_opened"],
+                          reply["paths_incomplete"])
 
     def profile(self, container_path: str) -> dict:
         """Profile one mounted table. Call before any agent code has run."""

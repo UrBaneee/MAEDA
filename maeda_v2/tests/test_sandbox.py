@@ -1,29 +1,28 @@
-"""Isolation, offline. Uses the local probe image as a stand-in for the formal
-image (no DuckDB). Skipped when Docker or that image is absent."""
+"""Isolation, offline, against the pinned formal image. Skipped when Docker or
+that image is absent."""
 import shutil
 import subprocess
 
 import pytest
 
-from maeda_v2.sandbox.runner import LABEL, Sandbox, SandboxConfig, SandboxUnavailable
+from maeda_v2.sandbox.runner import (FORMAL_IMAGE_ID, LABEL, Sandbox, SandboxConfig,
+                                     SandboxUnavailable)
 
 from .helpers import make_bundle
-
-PROBE_IMAGE_ID = "sha256:d7d8c6032dc1639af270708da83e2f8cb5fb7e28290ff1b1c8dd0fa748b95c67"
 
 
 def _image_present() -> bool:
     if not shutil.which("docker"):
         return False
-    return subprocess.run(["docker", "image", "inspect", PROBE_IMAGE_ID],
+    return subprocess.run(["docker", "image", "inspect", FORMAL_IMAGE_ID],
                           capture_output=True).returncode == 0
 
 
-needs_image = pytest.mark.skipif(not _image_present(), reason="local probe image not available")
+needs_image = pytest.mark.skipif(not _image_present(), reason="formal sandbox image not available")
 
 
 def config(**kw):
-    return SandboxConfig(image_id=PROBE_IMAGE_ID, **{"cell_timeout_s": 60, **kw})
+    return SandboxConfig(image_id=FORMAL_IMAGE_ID, **{"cell_timeout_s": 60, **kw})
 
 
 @pytest.fixture(scope="module")
@@ -151,6 +150,7 @@ def test_versions_state_and_output(shared):
     (bundle.versions_dir / "v1.csv").write_text("merchant\nalpha\n")  # added between steps
     second = box.execute("print(list_versions(), x, len(df), len(load_version('v1')))")
     assert second.output == "['v0', 'v1'] 7 3 1\n"
+    assert second.paths_opened == ["/versions/v1.csv"]  # a file that appeared after the start
     third = box.execute("open('/data/fees.json').read(); None")
     assert third.paths_opened == ["/data/fees.json"] and third.versions_loaded == []
     noisy = box.execute("import os, sys; os.write(1, b'native\\n'); os.system('echo child'); "
@@ -187,3 +187,45 @@ def test_containers_are_removed(tmp_path):
                               capture_output=True, text=True, check=True).stdout.split()
 
     assert name not in names(f"label={LABEL}")
+
+
+@needs_image
+def test_installed_versions(tmp_path):
+    with Sandbox(config(), tmp_path, tmp_path) as box:
+        out = run(box, "import duckdb, numpy, pandas; "
+                       "print(duckdb.__version__, numpy.__version__, pandas.__version__)")
+    assert out == "1.4.4 2.2.6 2.3.3\n"
+
+
+@needs_image
+def test_duckdb_cross_table_and_native_reads_are_recorded(shared):
+    box, _, _ = shared
+    result = box.execute("""
+import duckdb
+print(duckdb.sql("select p.merchant from read_csv('/data/payments.csv') p "
+                 "join read_json('/data/fees.json') f using (merchant) "
+                 "where f.fee > 0.3 and p.is_fraud = 1").fetchall())
+""")
+    assert result.output == "[('alpha',)]\n", result.output
+    assert sorted(result.paths_opened) == ["/data/fees.json", "/data/payments.csv"]
+    assert result.versions_loaded == [] and not result.paths_incomplete
+    child = box.execute("import os; os.system('cat /versions/v0.csv > /dev/null'); None")
+    assert child.paths_opened == ["/versions/v0.csv"]
+    assert box.execute("1").paths_opened == []
+
+
+@needs_image
+def test_duckdb_cannot_write_or_fetch_extensions(shared):
+    box, _, _ = shared
+    out = run(box, """
+import duckdb
+for q in ("copy (select 1) to '/data/x.csv'", "copy (select 1) to '/x.csv'",
+          "install httpfs", "select * from read_csv('https://example.com/a.csv')"):
+    try:
+        duckdb.sql(q); print('OK', q)
+    except duckdb.Error:
+        print('refused')
+duckdb.sql("copy (select 1 as a) to '/tmp/x.csv'")
+print(duckdb.sql("select count(*) from '/tmp/x.csv'").fetchall())
+""")
+    assert out.splitlines() == ["refused"] * 4 + ["[(1,)]"]
