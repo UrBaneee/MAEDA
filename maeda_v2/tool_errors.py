@@ -6,7 +6,14 @@ succeeds with an empty result, which is not evidence that nothing is recorded.
 """
 from __future__ import annotations
 
+import re
+
 from . import shared_names as names
+
+# FastMCP prepends this to the text of an error raised inside a tool.
+_PREFIX = r"^(?:Error executing tool [\w.]+: )?"
+_CODE = re.compile(_PREFIX + r"([A-Z][A-Z0-9_]*): ")
+_VALIDATION = re.compile(_PREFIX + r"\d+ validation errors? for ")
 
 # Back to the agent; the step counts.
 CORRECTABLE = "agent_correctable"
@@ -43,6 +50,7 @@ _TABLE = {
     names.ERR_PATH_NOT_ALLOWED: MCP,
     names.ERR_INVALID_CONSTRAINTS: MCP,  # MAEDA validates first, so this is a defect
     names.ERR_PERMISSION_VIOLATION: MCP,
+    "uncoded_tool_error": MCP,
     "contract_violation": MCP,
     "connection": MCP,
 }
@@ -57,3 +65,15 @@ def classify(code: str) -> str:
         return _TABLE[code]
     except KeyError:
         raise UnregisteredToolError(code) from None
+
+
+def code_from_error_text(text: str) -> str:
+    """The code in a tool's error text.
+
+    Matched only at the start (after FastMCP's prefix), so text echoed from the
+    input cannot pose as a code. Rejected arguments carry no code.
+    """
+    found = _CODE.match(text)
+    if found:
+        return found.group(1)
+    return "invalid_arguments" if _VALIDATION.match(text) else "uncoded_tool_error"

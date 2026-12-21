@@ -116,3 +116,15 @@ def test_names_from_appendix_m():
     for dirty in (True, None):
         with pytest.raises(ValueError):
             n.cache_key(intent=None, **{**key, "cleaner_build": {"commit": None, "dirty": dirty}})
+
+
+@pytest.mark.parametrize("text,code", [
+    ("Error executing tool search_documents: INVALID_FILTER: field=region", "INVALID_FILTER"),
+    ("RETRIEVAL_TIMEOUT: stage=embedding", "RETRIEVAL_TIMEOUT"),
+    ("Error executing tool search_documents: 1 validation error for Args", "invalid_arguments"),
+    ("Error executing tool x: boom INVALID_FILTER: echoed", "uncoded_tool_error"),
+    ("Unknown tool: x", "uncoded_tool_error"),
+])
+def test_code_from_error_text(text, code):
+    assert tool_errors.code_from_error_text(text) == code
+    tool_errors.classify(code)
