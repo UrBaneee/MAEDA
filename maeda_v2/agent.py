@@ -47,6 +47,7 @@ class RunConfig:
     cell_timeout_s: float
     config_frozen: bool = False
     sandbox_image_id: str = FORMAL_IMAGE_ID
+    roles: dict | None = None  # `roles.record(...)`, for the header
 
 
 @dataclass
@@ -80,10 +81,13 @@ def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
         config_frozen=config.config_frozen, strict_mode=True, model=config.model,
         sampling_params=params, limits=asdict(config.limits), prices=asdict(config.prices),
         sandbox_image_id=config.sandbox_image_id, manifest_sha256=sha256_json(task.manifest),
-        code=_code_identity(), glossary=glossary, cleaner_has_w5=False)
+        code=_code_identity(), glossary=glossary, cleaner_has_w5=False,
+        roles=config.roles or {}, step_branch=config.limits.max_steps)
 
 
-def run_task(task: Task, config: RunConfig, client, out_root) -> RunResult:
+def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) -> RunResult:
+    """`inputs_root/run_uid` receives this run's input directory (2.7 #1); it
+    must not exist yet. Default: inside the run directory."""
     run_uid = shared_names.new_run_uid()
     directory = Path(out_root) / run_uid
     directory.mkdir(parents=True, exist_ok=False)
@@ -95,7 +99,8 @@ def run_task(task: Task, config: RunConfig, client, out_root) -> RunResult:
     (directory / "header.json").write_text(canonical_json(header), encoding="utf-8")
     trace = Trace(directory / "trace")
     try:
-        result = _run(task, config, params, client, directory, run_uid, trace)
+        result = _run(task, config, params, client, directory, run_uid, trace,
+                      Path(inputs_root or directory / "inputs"))
     except (SandboxUnavailable, ManifestError) as exc:  # before the first model call
         state = terminal.resolve(environment="sandbox_unavailable"
                                  if isinstance(exc, SandboxUnavailable) else "input_changed")
@@ -105,13 +110,14 @@ def run_task(task: Task, config: RunConfig, client, out_root) -> RunResult:
     scored = None if result.answer is None else final_answer.scoring_view(result.answer)
     (directory / "scoring.json").write_text(canonical_json({
         "run_uid": run_uid, "benchmark": task.benchmark, "question_id": task.question_id,
-        "trial": task.trial, "arm": task.arm, "terminal": result.terminal.as_dict(),
+        "trial": task.trial, "arm": task.arm, "step_branch": config.limits.max_steps,
+        "terminal": result.terminal.as_dict(),
         "answer": scored}), encoding="utf-8")
     return result
 
 
-def _run(task, config, params, client, directory, run_uid, trace) -> RunResult:
-    bundle = materialize(task.manifest, task.source_root, directory / "inputs", run_uid)
+def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -> RunResult:
+    bundle = materialize(task.manifest, task.source_root, inputs_root, run_uid)
     primary = bundle.primary
     if primary is not None and primary.suffix == ".csv":
         VersionStore(bundle.versions_dir, directory / "versions.jsonl",

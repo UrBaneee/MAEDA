@@ -105,7 +105,8 @@ class RunProtocol:
                                  "messages_after_step": len(self.trace.messages),
                                  "budget_after": self.budget.snapshot()})
             return self._finish(environment="model_call_failed")
-        for usage in response.get("failed_attempts") or []:
+        record["failed_attempts"] = response.get("failed_attempts") or []
+        for usage in record["failed_attempts"]:
             self.budget.charge(usage, chars)
         self.budget.charge(response.get("usage"), chars)
         self.budget.steps += 1
