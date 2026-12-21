@@ -48,17 +48,18 @@ def fork(main_dir, out_dir, client, *, at: int = 10, guardrail=None) -> dict:
     trace_dir = main_dir / "trace"
     records = steps(trace_dir) if (trace_dir / "steps.jsonl").exists() else []
 
+    final_answers = None
     if len(records) < at:  # ended within the first at-1 steps
         source, spend = "main_run_had_ended", 0.0
         terminal, answer = scoring["terminal"], scoring["answer"]
     else:
-        source, spend, terminal, answer = _forced_step(
+        source, spend, terminal, answer, final_answers = _forced_step(
             header, trace_dir, records, out_dir / "trace", client, at, guardrail)
 
     result = {**{k: scoring[k] for k in
                  ("run_uid", "benchmark", "question_id", "trial", "arm")},
               "step_branch": at, "source": source, "new_spend_usd": spend,
-              "terminal": terminal, "answer": answer}
+              "terminal": terminal, "answer": answer, "final_answers": final_answers}
     (out_dir / "scoring.json").write_text(canonical_json(result), encoding="utf-8")
     return result
 
@@ -97,4 +98,4 @@ def _forced_step(header, main_trace, records, directory, client, at, guardrail):
     answer = None if run.answer is None else final_answer.scoring_view(run.answer)
     return ("main_run_step_reused" if reuse else "forced_call",
             0.0 if reuse else budget.cost_usd - cost_before,
-            run.terminal.as_dict(), answer)
+            run.terminal.as_dict(), answer, run.final_answers)

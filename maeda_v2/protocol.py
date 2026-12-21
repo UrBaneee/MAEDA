@@ -2,6 +2,7 @@
 
 Several calls in one reply run in order within that step only if all of them are
 read-only (handoff 2.7 #42); `final_answer` is then not accepted among them.
+In the forced step the first `final_answer` with valid arguments is taken.
 
 This module owns step counting, the budget, tool dispatch and how a run ends.
 The ReAct loop, prompts, real tools and the model client are T2: a caller does
@@ -68,13 +69,14 @@ class RunProtocol:
         self.guardrail_status: str | None = None
         self.guardrail_rounds: list[dict] = []
         self.rejected_draft = False
+        self.final_answers: dict | None = None  # what the forced step sent
 
     def _finish(self, **kw) -> None:
         self.terminal = terminal.resolve(rejected_draft=self.rejected_draft, **kw)
         self.trace.write_json("result.json", {
             "terminal": self.terminal.as_dict(), "answer": self.answer,
             "guardrail_status": self.guardrail_status,
-            "guardrail_rounds": self.guardrail_rounds,
+            "guardrail_rounds": self.guardrail_rounds, "final_answers": self.final_answers,
             "budget": self.budget.snapshot(), "charges": self.budget.charges})
 
     def request(self, forced: bool) -> dict:
@@ -156,20 +158,49 @@ class RunProtocol:
             self.trace.add_message({"role": "user", "content":
                                     "Call one tool. Use final_answer when you are done."})
             return None
+        if forced:
+            return self._forced(calls, record)
         if len(calls) > 1:
-            return self._batch(calls, forced, record)
-        return self._one(calls[0], forced, record)
+            return self._batch(calls, record)
+        return self._one(calls[0], False, record)
 
-    def _batch(self, calls: list, forced: bool, record: dict) -> dict | None:
+    def _forced(self, calls: list, record: dict) -> dict | None:
+        """Nothing but an answer counts now. Of several, the first one in output
+        order with valid arguments is taken, never chosen by what it says."""
+        finals, valid = [], []
+        for call in calls:
+            if (call.get("function") or {}).get("name") != final_answer.TOOL_NAME:
+                continue
+            finals.append(call)
+            try:
+                args = json.loads(call["function"].get("arguments") or "")
+                if isinstance(args, dict) and not final_answer.validate(args):
+                    valid.append((call, args))
+            except ValueError:
+                pass
+        record["final_answers"] = self.final_answers = {
+            "calls": len(finals), "valid": len(valid),
+            "differ": len({args["answer"].strip() for _, args in valid}) > 1}
+        if not valid:  # each call gets its own error
+            end = None
+            for call in calls:
+                end = self._one(call, True, record) or end
+            return end
+        chosen, args = valid[0]
+        for call in calls:
+            if call is not chosen:
+                self._reply(call, "Not executed.")
+        return self._final(chosen, args, True, record)
+
+    def _batch(self, calls: list, record: dict) -> dict | None:
         names = [(c.get("function") or {}).get("name") for c in calls]
         alone = [n for n in names
                  if n in self.tools and n != final_answer.TOOL_NAME and n not in BATCHABLE]
-        if forced or alone:  # reject the whole batch; execute nothing
-            detail = (f"{alone[0]} must be the only call in its reply" if alone
-                      else "one tool call per reply")
+        if alone:  # reject the whole batch; execute nothing
             for call in calls:
                 self._error(call, "multiple_tool_calls",
-                            detail + "; none of them was executed", record)
+                            f"{alone[0]} must be the only call in its reply; "
+                            "none of them was executed", record)
             return None
         for call, name in zip(calls, names):
             if name == final_answer.TOOL_NAME:  # written before its results were seen
@@ -177,7 +208,7 @@ class RunProtocol:
                             "not accepted: send final_answer on its own, after seeing the results",
                             record)
                 continue
-            end = self._one(call, forced, record)
+            end = self._one(call, False, record)
             if end is not None:
                 return end
         return None

@@ -128,3 +128,9 @@ def test_batched_steps_survive_the_fork(tmp_path):
     assert model.requests[0]["messages"] == trace.context_after(directory / "trace", 9)[0]
     assert (tmp_path / "b" / "trace" / "outputs" / "step_01_2.txt").exists()
     assert len(trace.restore_request(tmp_path / "b" / "trace", 2)["messages"]) == 4
+
+
+def test_two_answers_in_the_forced_branch_step(tmp_path):
+    directory, _ = main_run(tmp_path, script(*[py()] * 12, answer()))
+    result = branch.fork(directory, tmp_path / "b", FakeModel([answer("first"), answer("second")]))
+    assert result["answer"]["answer"] == "first" and result["final_answers"]["differ"]

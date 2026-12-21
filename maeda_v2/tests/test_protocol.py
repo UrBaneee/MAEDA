@@ -226,3 +226,34 @@ def test_guardrail_error_ships_as_unverified(tmp_path):
     run = make(tmp_path, guardrail=broken)
     assert drive(run, FakeModel(answer())).state == terminal.SUCCESS
     assert run.guardrail_status == "unverified"
+
+
+def final(text, cid):
+    return call("final_answer", {"answer": text, "explanation": "", "supporting_steps": []}, cid)
+
+
+@pytest.mark.parametrize("calls,taken,counts", [
+    ([final("7", "a"), final("8", "b")], "7", (2, 2, True)),
+    ([final("7", "a"), final("7", "b")], "7", (2, 2, False)),
+    ([call("python", {"code": "1"}, "p"), final("", "a"), final("8", "b")], "8", (2, 1, False)),
+])
+def test_forced_step_takes_the_first_valid_answer(tmp_path, calls, taken, counts):
+    judged = []
+
+    def guardrail(args):
+        judged.append(args["answer"])
+        return "pass", []
+
+    run = make(tmp_path, max_steps=1, guardrail=guardrail)
+    run.step(FakeModel(calls))
+    assert run.terminal.state == terminal.SUCCESS and run.answer["answer"] == taken
+    assert judged == [taken] and run.executed == []
+    assert tuple(run.final_answers[k] for k in ("calls", "valid", "differ")) == counts
+    assert [m["tool_call_id"] for m in run.trace.messages if m["role"] == "tool"].__len__() == len(calls)
+
+
+def test_forced_step_without_a_valid_answer_is_incomplete(tmp_path):
+    run = make(tmp_path, max_steps=1)
+    run.step(FakeModel([final("", "a"), final(" ", "b")]))
+    assert (run.terminal.state, run.terminal.detail) == (terminal.INCOMPLETE, "step_limit")
+    assert run.answer is None and run.final_answers["valid"] == 0
