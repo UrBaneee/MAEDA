@@ -33,6 +33,7 @@ class Task:
     glossary: str | None = None  # None: stated to the model as missing
     arm: str = "v2"
     trial: int = 1
+    transforms: dict | None = None  # named by the manifest, see registry.materialize
 
 
 @dataclass(frozen=True)
@@ -117,7 +118,7 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
 
 
 def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -> RunResult:
-    bundle = materialize(task.manifest, task.source_root, inputs_root, run_uid)
+    bundle = materialize(task.manifest, task.source_root, inputs_root, run_uid, task.transforms)
     primary = bundle.primary
     if primary is not None and primary.suffix == ".csv":
         VersionStore(bundle.versions_dir, directory / "versions.jsonl",
