@@ -1,0 +1,205 @@
+import json
+
+import pytest
+
+from maeda_v2 import budget, terminal, trace
+from maeda_v2.protocol import ModelCallError, RunProtocol, ToolOutcome
+from maeda_v2.registry import ResourceDenied
+from maeda_v2.sandbox.runner import SandboxUnavailable
+
+PY = {"type": "function", "function": {"name": "python", "parameters": {
+    "type": "object", "properties": {"code": {"type": "string"}}}}}
+USAGE = {"prompt_tokens": 10, "completion_tokens": 5}
+
+
+def call(name, args, id_="c1"):
+    return {"id": id_, "type": "function",
+            "function": {"name": name,
+                         "arguments": args if isinstance(args, str) else json.dumps(args)}}
+
+
+def py(code="1"):
+    return call("python", {"code": code})
+
+
+def answer(text="42"):
+    return call("final_answer", {"answer": text, "explanation": "", "supporting_steps": []})
+
+
+class FakeModel:
+    def __init__(self, *replies):
+        self.replies, self.requests = list(replies), []
+
+    def complete(self, request):
+        self.requests.append(request)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        calls = reply if isinstance(reply, list) else [reply]
+        return {"message": {"role": "assistant", "content": "", "reasoning_content": "think",
+                            "tool_calls": [c for c in calls if c]},
+                "usage": USAGE, "model": "fake", "finish_reason": "tool_calls"}
+
+
+def make(tmp_path, handler=None, guardrail=None, limit=200, **limits):
+    base = dict(max_tokens=10_000_000, max_cost_usd=10, final_reserve_tokens=0,
+                final_reserve_usd=0, max_output_tokens=10, wall_clock_guard_s=600)
+    executed = []
+
+    def default(args):
+        executed.append(args)
+        return ToolOutcome("ok")
+
+    run = RunProtocol(
+        model="fake", sampling_params={"temperature": 0}, tools=[PY],
+        handlers={"python": handler or default},
+        budget=budget.Budget(budget.Limits(**{**base, **limits}), budget.Prices(1, 1, 1)),
+        trace=trace.Trace(tmp_path / "trace"), output_limit_chars=limit,
+        initial_messages=[{"role": "user", "content": "q"}], guardrail=guardrail)
+    run.executed = executed
+    return run
+
+
+def drive(run, model):
+    while run.terminal is None:
+        run.step(model)
+    return run.terminal
+
+
+def test_success_and_request_shape(tmp_path):
+    run, model = make(tmp_path), FakeModel(py(), answer())
+    assert drive(run, model).state == terminal.SUCCESS
+    assert run.guardrail_status == "unverified" and run.budget.steps == 2
+    assert all(r["parallel_tool_calls"] is False for r in model.requests)
+
+
+def test_batch_is_rejected_whole(tmp_path):
+    run = make(tmp_path)
+    run.step(FakeModel([py(), call("python", {"code": "2"}, "c2")]))
+    assert run.executed == [] and run.budget.steps == 1 and run.terminal is None
+    replies = run.trace.messages[-2:]
+    assert [m["tool_call_id"] for m in replies] == ["c1", "c2"]
+    assert all("multiple_tool_calls" in m["content"] for m in replies)
+
+
+@pytest.mark.parametrize("reply", [None, call("shell", {}), call("python", "{bad"),
+                                   call("python", "[1]"),
+                                   call("final_answer", {"answer": "1"})])
+def test_model_mistakes_cost_a_step(tmp_path, reply):
+    run = make(tmp_path)
+    run.step(FakeModel(reply))
+    assert run.budget.steps == 1 and run.terminal is None and run.executed == []
+
+
+def test_step_limit_forces_then_incomplete(tmp_path):
+    run, model = make(tmp_path, max_steps=3), FakeModel(py())
+    result = drive(run, model)
+    assert (result.state, result.detail) == (terminal.INCOMPLETE, "step_limit")
+    assert run.budget.steps == 3 and len(run.executed) == 2
+    last = model.requests[-1]
+    assert last["tool_choice"]["function"]["name"] == "final_answer"
+    assert [t["function"]["name"] for t in last["tools"]] == ["final_answer"]
+
+
+def test_budget_exhaustion(tmp_path):
+    result = drive(make(tmp_path, max_tokens=40), FakeModel(py()))
+    assert (result.state, result.detail) == (terminal.INCOMPLETE, "token_or_cost_limit")
+
+
+def test_answer_over_the_hard_limit_is_not_accepted(tmp_path):
+    run = make(tmp_path, max_tokens=12)
+    result = drive(run, FakeModel(answer()))
+    assert result.state == terminal.INCOMPLETE and run.answer is None
+
+
+def reject(args):
+    return ("fail", ["number not found"]) if args["answer"] == "bad" else ("pass", [])
+
+
+def test_one_retry_then_refusal(tmp_path):
+    result = drive(make(tmp_path / "a", guardrail=reject), FakeModel(answer("bad")))
+    assert (result.state, result.detail) == (terminal.SAFE_REFUSAL, "final_refusal")
+    run = make(tmp_path / "b", guardrail=reject)
+    assert drive(run, FakeModel(answer("bad"), answer("good"))).state == terminal.SUCCESS
+
+
+def test_rejection_at_the_last_step_and_interrupted_retry(tmp_path):
+    last = drive(make(tmp_path / "a", guardrail=reject, max_steps=1), FakeModel(answer("bad")))
+    assert (last.state, last.detail) == (terminal.SAFE_REFUSAL, "final_refusal")
+    cut = drive(make(tmp_path / "b", guardrail=reject, max_steps=2),
+                FakeModel(answer("bad"), py()))
+    assert (cut.state, cut.detail) == (terminal.SAFE_REFUSAL, "retry_interrupted:step_limit")
+
+
+def test_kernel_rebuild_limit(tmp_path):
+    def lost(args):
+        return ToolOutcome("lost", error_code="sandbox_oom", kernel_rebuilt=True)
+
+    result = drive(make(tmp_path, handler=lost), FakeModel(py()))
+    assert (result.state, result.detail) == (terminal.INCOMPLETE, "kernel_failures")
+
+
+@pytest.mark.parametrize("code,state", [
+    ("planning_failed", None), ("RETRIEVAL_TIMEOUT", None), ("INDEX_NOT_FOUND", "environment_error"),
+    ("run_id_in_use", "mcp_error"), ("BRAND_NEW", "pipeline_error"),
+])
+def test_tool_error_codes(tmp_path, code, state):
+    run = make(tmp_path, handler=lambda args: ToolOutcome("x", error_code=code))
+    run.step(FakeModel(py()))
+    assert (run.terminal and run.terminal.state) == state
+
+
+def test_model_failure_and_wall_clock(tmp_path):
+    run = make(tmp_path / "a")
+    assert drive(run, FakeModel(ModelCallError("503", [None, None]))).state == "environment_error"
+    assert run.budget.estimated_calls == 2 and run.budget.cost_usd > 0
+    run = make(tmp_path / "b", wall_clock_guard_s=-1)
+    assert drive(run, FakeModel(py())).detail == "wall_clock_guard"
+
+
+def test_step_nine_can_be_restored_and_truncated_tail_stays_out(tmp_path):
+    marker = "TAIL-ONLY-MARKER"
+    run = make(tmp_path, handler=lambda args: ToolOutcome("h" * 500 + marker), limit=100)
+    model = FakeModel(py())
+    for _ in range(10):
+        run.step(model)
+    directory = run.trace.directory
+    for step in range(1, 11):
+        assert trace.restore_request(directory, step) == model.requests[step - 1]
+    messages, counters = trace.context_after(directory, 9)
+    assert messages == model.requests[9]["messages"] and counters["steps"] == 9
+    assert marker not in json.dumps(messages) and messages[1]["reasoning_content"] == "think"
+    assert marker in (directory / "outputs" / "step_01.txt").read_text()
+    record = trace.steps(directory)[0]
+    assert record["output"]["truncated"] and record["output"]["chars"] == 500 + len(marker)
+
+
+def test_tampered_trace_is_detected(tmp_path):
+    run = make(tmp_path)
+    run.step(FakeModel(py()))
+    path = run.trace.directory / "messages.jsonl"
+    path.write_text(path.read_text().replace('"q"', '"Q"'))
+    with pytest.raises(trace.TraceError):
+        trace.restore_request(run.trace.directory, 1)
+
+
+@pytest.mark.parametrize("exc,state", [
+    (SandboxUnavailable("gone"), "environment_error"), (ResourceDenied("no"), None),
+    (RuntimeError("bug"), "pipeline_error"),
+])
+def test_tool_exceptions(tmp_path, exc, state):
+    def handler(args):
+        raise exc
+
+    run = make(tmp_path, handler=handler)
+    run.step(FakeModel(py()))
+    assert (run.terminal and run.terminal.state) == state
+
+
+def test_guardrail_error_ships_as_unverified(tmp_path):
+    def broken(args):
+        raise TimeoutError
+
+    run = make(tmp_path, guardrail=broken)
+    assert drive(run, FakeModel(answer())).state == terminal.SUCCESS
+    assert run.guardrail_status == "unverified"

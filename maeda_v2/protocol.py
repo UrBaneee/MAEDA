@@ -1,0 +1,225 @@
+"""One step = one model reply, with at most one tool call.
+
+This module owns step counting, the budget, tool dispatch and how a run ends.
+The ReAct loop, prompts, real tools and the model client are T2: a caller does
+`while run.terminal is None: run.step(client)`.
+
+`client.complete(request)` returns `{message, usage, model, finish_reason,
+failed_attempts?}` or raises `ModelCallError`.
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import final_answer, guardrail_status, terminal, tool_errors
+from .budget import Budget
+from .canon import canonical_json, sha256_json
+from .registry import ManifestError, ResourceDenied
+from .sandbox.runner import SandboxUnavailable
+from .trace import Trace
+
+
+class ModelCallError(Exception):
+    def __init__(self, message: str, attempts: list | None = None):
+        super().__init__(message)
+        self.attempts = attempts or [None]  # one usage (or None) per billed attempt
+
+
+@dataclass
+class ToolOutcome:
+    content: str
+    error_code: str | None = None
+    kernel_rebuilt: bool = False
+    record: dict = field(default_factory=dict)  # versions_loaded, call ids, ...
+
+
+class RunProtocol:
+    def __init__(self, *, model: str, sampling_params: dict, tools: list[dict],
+                 handlers: dict[str, Callable[[dict], ToolOutcome]], budget: Budget,
+                 trace: Trace, initial_messages: list[dict], output_limit_chars: int,
+                 guardrail: Callable[[dict], tuple[str, list[str]]] | None = None,
+                 clock: Callable[[], float] = time.monotonic):
+        self.model, self.params = model, dict(sampling_params)
+        reserved = {"model", "messages", "tools", "tool_choice", "parallel_tool_calls"}
+        if reserved & set(self.params):
+            raise ValueError(f"sampling params may not set {reserved & set(self.params)}")
+        self.tools = {t["function"]["name"]: t for t in tools}
+        self.tools[final_answer.TOOL_NAME] = final_answer.TOOL_SCHEMA
+        self.handlers, self.budget, self.trace = handlers, budget, trace
+        self.guardrail, self.output_limit = guardrail, output_limit_chars
+        self.clock, self.started = clock, clock()
+        for message in initial_messages:
+            trace.add_message(message)
+        self.terminal: terminal.Terminal | None = None
+        self.answer: dict | None = None
+        self.guardrail_status: str | None = None
+        self.guardrail_rounds: list[dict] = []
+        self.rejected_draft = False
+
+    def _finish(self, **kw) -> None:
+        self.terminal = terminal.resolve(rejected_draft=self.rejected_draft, **kw)
+        self.trace.write_json("result.json", {
+            "terminal": self.terminal.as_dict(), "answer": self.answer,
+            "guardrail_status": self.guardrail_status,
+            "guardrail_rounds": self.guardrail_rounds,
+            "budget": self.budget.snapshot(), "charges": self.budget.charges})
+
+    def request(self, forced: bool) -> dict:
+        names = [final_answer.TOOL_NAME] if forced else list(self.tools)
+        choice = ({"type": "function", "function": {"name": final_answer.TOOL_NAME}}
+                  if forced else "auto")
+        return {**self.params, "model": self.model, "messages": list(self.trace.messages),
+                "tools": [self.tools[n] for n in names], "tool_choice": choice,
+                "parallel_tool_calls": False}
+
+    def step(self, client) -> None:
+        if self.terminal is not None:
+            raise RuntimeError("the run has ended")
+        if self.clock() - self.started > self.budget.limits.wall_clock_guard_s:
+            return self._finish(environment="wall_clock_guard")
+        limit = self.budget.exhausted()
+        if limit:
+            return self._finish(limit=limit)
+        forced = self.budget.must_force_final()
+        request = self.request(forced)
+        chars = len(canonical_json(request))
+        record = {
+            "step": self.budget.steps + 1, "forced_final": forced,
+            "request_sha256": sha256_json(request),
+            "request_without_messages": {k: v for k, v in request.items() if k != "messages"},
+            "messages_in_request": len(request["messages"]),
+            "budget_before": self.budget.snapshot(),
+        }
+        try:
+            response = client.complete(json.loads(canonical_json(request)))
+        except ModelCallError as exc:
+            for usage in exc.attempts:
+                self.budget.charge(usage, chars)
+            self.trace.add_step({**record, "model_error": str(exc)[:500],
+                                 "messages_after_step": len(self.trace.messages),
+                                 "budget_after": self.budget.snapshot()})
+            return self._finish(environment="model_call_failed")
+        for usage in response.get("failed_attempts") or []:
+            self.budget.charge(usage, chars)
+        self.budget.charge(response.get("usage"), chars)
+        self.budget.steps += 1
+        message = response["message"]
+        self.trace.add_message(message)  # verbatim, reasoning content included
+        record.update(response_model=response.get("model"), usage=response.get("usage"),
+                      finish_reason=response.get("finish_reason"))
+        end = self._dispatch(message.get("tool_calls") or [], forced, record)
+        record.update(messages_after_step=len(self.trace.messages),
+                      budget_after=self.budget.snapshot())
+        self.trace.add_step(record)
+        if end is None:
+            limit = self.budget.exhausted()
+            end = {"limit": limit} if limit else None
+        if end is not None:
+            self._finish(**end)
+
+    def _judge(self, args: dict) -> tuple[str, list[str]]:
+        """A guardrail that errors leaves the answer unverified; it still ships."""
+        if self.guardrail is None:
+            return guardrail_status.UNVERIFIED, ["no guardrail configured"]
+        try:
+            return self.guardrail(args)
+        except Exception as exc:  # noqa: BLE001
+            return guardrail_status.UNVERIFIED, [f"guardrail error: {type(exc).__name__}"]
+
+    def _reply(self, call: dict, content: str) -> None:
+        self.trace.add_message({"role": "tool", "tool_call_id": call.get("id"),
+                                "content": content})
+
+    def _error(self, call: dict, code: str, detail: str, record: dict) -> None:
+        record.setdefault("tool_errors", []).append(code)
+        self._reply(call, f"Error ({code}): {detail}")
+
+    def _dispatch(self, calls: list, forced: bool, record: dict) -> dict | None:
+        """Returns the keyword arguments of `_finish`, or None to continue."""
+        record["tool_calls"] = calls
+        if not calls:
+            record["no_tool_call"] = True
+            self.trace.add_message({"role": "user", "content":
+                                    "Call one tool. Use final_answer when you are done."})
+            return None
+        if len(calls) > 1:  # reject the whole batch; execute nothing
+            for call in calls:
+                self._error(call, "multiple_tool_calls",
+                            "one tool call per reply; none of them was executed", record)
+            return None
+        call = calls[0]
+        name = (call.get("function") or {}).get("name")
+        if name not in self.tools or (forced and name != final_answer.TOOL_NAME):
+            self._error(call, "unknown_tool", f"{str(name)[:80]!r} is not available now", record)
+            return None
+        try:
+            args = json.loads(call["function"].get("arguments") or "")
+            if not isinstance(args, dict):
+                raise ValueError("arguments must be a JSON object")
+        except ValueError as exc:
+            self._error(call, "invalid_arguments", str(exc)[:200], record)
+            return None
+        if name == final_answer.TOOL_NAME:
+            return self._final(call, args, forced, record)
+        return self._tool(call, name, args, record)
+
+    def _tool(self, call, name, args, record) -> dict | None:
+        try:
+            try:
+                outcome = self.handlers[name](args)
+            except ResourceDenied as exc:
+                outcome = ToolOutcome(f"Error (resource_denied): {exc}",
+                                      error_code="resource_denied")
+            category = None
+            if outcome.error_code is not None:
+                category = tool_errors.classify(outcome.error_code)
+        except tool_errors.UnregisteredToolError as exc:
+            record["unregistered_error_code"] = str(exc.args[0])
+            return {"pipeline": f"unregistered_tool_error:{exc.args[0]}"}
+        except (SandboxUnavailable, ManifestError) as exc:
+            record["tool_exception"] = f"{type(exc).__name__}: {exc}"[:500]
+            code = ("sandbox_unavailable" if isinstance(exc, SandboxUnavailable)
+                    else "input_changed")
+            return {"environment": code}
+        except Exception as exc:  # noqa: BLE001 - a defect in a tool ends the run
+            record["tool_exception"] = f"{type(exc).__name__}: {exc}"[:500]
+            return {"pipeline": f"tool_exception:{type(exc).__name__}"}
+        view, info = self.trace.model_view(f"step_{record['step']:02d}", outcome.content,
+                                           self.output_limit)
+        record.update(tool=name, output=info, tool_record=outcome.record,
+                      error_code=outcome.error_code)
+        self._reply(call, view)
+        if outcome.kernel_rebuilt:
+            self.budget.kernel_rebuilds += 1
+        if category == tool_errors.ENVIRONMENT:
+            return {"environment": outcome.error_code}
+        if category == tool_errors.MCP:
+            return {"mcp": outcome.error_code}
+        return None
+
+    def _final(self, call, args, forced, record) -> dict | None:
+        if self.budget.over_hard_limit():
+            self._reply(call, "Not accepted: the budget is used up.")
+            return {"limit": terminal.TOKEN_OR_COST_LIMIT}
+        errors = final_answer.validate(args)
+        if errors:
+            self._error(call, "invalid_arguments", "; ".join(errors)[:500], record)
+            return None
+        status, reasons = self._judge(args)
+        round_ = {"step": record["step"], "status": status, "reasons": reasons}
+        self.guardrail_rounds.append(round_)
+        record["guardrail"] = round_
+        self.guardrail_status = status
+        if status != guardrail_status.FAIL:
+            self.answer, self.rejected_draft = args, False
+            self._reply(call, "Answer recorded.")
+            return {"accepted": True}
+        self.rejected_draft = True
+        self._reply(call, "Not accepted by the checks: " + "; ".join(reasons))
+        failures = sum(r["status"] == guardrail_status.FAIL for r in self.guardrail_rounds)
+        room = (not forced and failures <= self.budget.limits.max_guardrail_retries
+                and self.budget.exhausted() is None)
+        return None if room else {}
