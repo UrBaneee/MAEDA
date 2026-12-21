@@ -1,0 +1,9 @@
+# Versions except duckdb are those in the local probe image. The duckdb version
+# and all wheel hashes are unverified until the package index is queried; add
+# `--hash=sha256:...` then and build with --require-hashes.
+numpy==2.2.6
+pandas==2.3.3
+python-dateutil==4.0.0
+pytz==2026.6
+tzdata==2026.6
+duckdb==1.4.4
