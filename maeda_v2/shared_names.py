@@ -11,7 +11,8 @@ the affected owners and a new version.
 S15 was extended by one health key, `rule_fallback_allowed` (user agreed
 2026-12-21, appendix Y.6 text unchanged).
 
-SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 40ba1897...64fa.
+SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 ff68c3dc...f5c2 (2.7 #79,
+appendix OO.1).
 """
 from __future__ import annotations
 
@@ -93,7 +94,10 @@ UNIT_PRICE_REFERENCE = "group_median"
 ENFORCEMENT_KEY = "constraint_enforcement"
 ENFORCEMENT_KEYS = (
     "constraint_contract_version", "enforced", "permissions", "blocked", "rule_results",
+    "number_conversion",
 )
+# K11: per writable column of numbers, only those with a count above zero
+NUMBER_CONVERSION_KEYS = ("column", "converted", "blanked", "unresolved", "unconverted")
 BLOCKED_KEYS = ("step_id", "mcp_tool", "effect", "reason", "columns")
 BLOCKED_EFFECTS = ("step_skipped", "columns_excluded")
 BLOCKED_REASONS = (

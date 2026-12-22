@@ -18,7 +18,7 @@ from .test_agent import config
 
 REPO = Path(os.environ.get("CLEANER_REPO", Path.home() / "agentic-data-cleaner-v2"))
 PYTHON = Path(os.environ.get("CLEANER_PYTHON", Path.home() / "anaconda3/bin/python3"))
-COMMIT = "36114fe"  # short plan form, confidence null
+COMMIT = "ec999b2"  # constraint contract of 2.7 #79
 UID = "fedcba9876543210" * 2
 ARGS = {"columns": [{"name": "revenue", "role": "metric"}, {"name": "units", "role": "metric"},
                     {"name": "product", "role": "dimension"}], "write_columns": ["revenue"]}
@@ -162,3 +162,19 @@ def test_a_second_call_with_nothing_to_do(server, tmp_path):
     out = made.handler(ARGS)
     assert out.error_code is None, (out.content, out.record)
     assert f"No change: the current version is still {version}." in out.content
+
+
+def test_amounts_written_as_text_are_counted(server, tmp_path):
+    lines = table().split("\n")
+    for i, text in ((11, "TBD"), (13, "50%")):
+        cells = lines[i].split(",")
+        cells[2] = text
+        lines[i] = ",".join(cells)
+    cells = lines[15].split(",")
+    cells[2] = "$" + cells[2]
+    lines[15] = ",".join(cells)
+    made, *_ = session(tmp_path, server[0], server[1], "\n".join(lines))
+    out = made.handler(ARGS)
+    assert out.error_code is None, (out.content, out.record)
+    assert out.record["constraint_enforcement"]["number_conversion"] == [
+        {"column": "revenue", "converted": 1, "blanked": 1, "unresolved": 1, "unconverted": 0}]

@@ -135,6 +135,12 @@ def test_no_reply_by_the_deadline_is_unknown_and_charged(tmp_path):
                                                 "rule_results": []}}, "cleaning_not_adopted"),
     (lambda r: {k: v for k, v in r.items() if k != "constraint_enforcement"},
      "cleaning_not_adopted"),
+    (lambda r: {**r, "constraint_enforcement": {
+        k: v for k, v in r["constraint_enforcement"].items() if k != "number_conversion"}},
+     "cleaning_not_adopted"),
+    (lambda r: {**r, "constraint_enforcement": {
+        **r["constraint_enforcement"], "number_conversion": [{"column": "revenue"}]}},
+     "cleaning_not_adopted"),
     (lambda r: {**r, "execution_contract_version": "1"}, "contract_violation"),
     (lambda r: {**r, "planner_config_fingerprint": "other"}, "contract_violation"),
     (lambda r: {**r, "execution_plan": {**r["execution_plan"], "planner_mode_used": "rule"}},

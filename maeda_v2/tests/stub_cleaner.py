@@ -105,7 +105,7 @@ class StubCleaner:
              "execution_status": "skipped", "skip_reason": "other", "escalated_by": []},
         ]
         report = {
-            "constraint_contract_version": "2", "enforced": True,
+            "constraint_contract_version": "2", "enforced": True, "number_conversion": [],
             "permissions": constraints["permissions"],
             "blocked": [{"step_id": "s3", "mcp_tool": "handle_outliers",
                          "effect": "step_skipped", "reason": "outlier_change_not_allowed",

@@ -314,6 +314,13 @@ class CleaningSession:
                 result = results.get(rule["rule_id"])
                 if result is None or set(names.RULE_RESULT_KEYS) - set(result):
                     bad = f"no complete result for rule {rule['rule_id']}"
+            counted = report["number_conversion"]
+            if not isinstance(counted, list) or not all(
+                    isinstance(c, dict) and set(c) == set(names.NUMBER_CONVERSION_KEYS)
+                    and isinstance(c["column"], str)
+                    and all(type(c[k]) is int and c[k] >= 0
+                            for k in names.NUMBER_CONVERSION_KEYS[1:]) for c in counted):
+                bad = "malformed number_conversion"
         if bad:
             raise _Stop("failed", "cleaning_not_adopted", f"result not adopted: {bad}")
         return report
