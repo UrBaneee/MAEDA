@@ -1,11 +1,11 @@
-"""`final_answer` schema v0.
+"""`final_answer` schema 1.
 
-Shape only. Whether cited values appear in step outputs is T2/T8, and scoring
-schema v1 is T7.
+Shape only. Whether cited values appear in step outputs is T2/T8. Version 1 adds
+the optional `cited_doc_ids` (T7-0); the rest of the scoring schema is T7.
 """
 from __future__ import annotations
 
-SCHEMA_VERSION = "0"
+SCHEMA_VERSION = "1"
 TOOL_NAME = "final_answer"
 TRANSFORMS = ("none", "round", "percent", "thousand", "million")
 CLEANING_METHODS = ("none", "cleaner", "python", "both")
@@ -26,6 +26,8 @@ PARAMETERS = {
         "supporting_steps": {"type": "array", "items": _STEP},
         "claims": {"type": "array", "items": _CLAIM},
         "data_versions_used": {"type": "array", "items": _STR},
+        "cited_doc_ids": {"type": "array", "items": _STR,
+                          "description": "doc_id of each document the answer relies on"},
         "cleaning_decision": {
             "type": "object", "additionalProperties": False,
             "required": ["cleaned", "method", "reason"],
