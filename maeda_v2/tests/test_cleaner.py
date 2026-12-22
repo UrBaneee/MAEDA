@@ -259,3 +259,16 @@ def test_a_refused_constraints_block_is_reported(tmp_path):
         clean_dataset=[error("invalid_constraints")]))
     assert made.handler(ARGS).error_code == "invalid_constraints"
     assert store.current["version_id"] == "v0"
+
+
+def test_the_glossary_goes_with_every_intent(tmp_path):
+    made, stub, _, _ = session(tmp_path)
+    entry = {"column": "revenue", "meaning": "amount", "unit": "USD", "aliases": ["sales"]}
+    made.glossary = [entry, {"column": "gone", "meaning": "x"}]
+    made.handler(ARGS)
+    for _, sent in stub.calls:
+        assert sent["intent"]["glossary"] == [
+            {"column": "revenue", "meaning": "amount", "unit": "USD"}]
+        assert sent["intent"]["glossary_coverage"] == "partial"
+    made.glossary = []
+    assert made.intent(ARGS, "/x")["glossary_coverage"] == "absent"

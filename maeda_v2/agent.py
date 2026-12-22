@@ -35,6 +35,7 @@ class Task:
     source_root: Path
     guidelines: str = ""
     glossary: str | None = None  # None: stated to the model as missing
+    glossary_entries: list | None = None  # the same glossary as the Cleaner reads it
     arm: str = "v2"
     trial: int = 1
     transforms: dict | None = None  # named by the manifest, see registry.materialize
@@ -129,6 +130,9 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     cap = config.limits.max_output_tokens
     if config.sampling_params.get("max_tokens", cap) != cap:
         raise ValueError("max_tokens must equal limits.max_output_tokens")
+    if config.cleaner_mode != "force_off" and \
+            (task.glossary is None) != (task.glossary_entries is None):
+        raise ValueError("the agent and the Cleaner must get the same glossary")
     if config.cleaner_mode not in cleaner.MODES:
         raise ValueError(f"cleaner_mode must be one of {cleaner.MODES}")
     if config.cleaner_mode != "force_off" and \
@@ -183,7 +187,8 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
         (directory / "cleaner_health.json").write_text(canonical_json(answered), encoding="utf-8")
         session = cleaner.CleaningSession(
             config.cleaner, config.cleaner_transport, run_uid=run_uid,
-            artifact_root=directory / "cleaner", store=store, budget=budget, health=answered)
+            artifact_root=directory / "cleaner", store=store, budget=budget, health=answered,
+            glossary=task.glossary_entries)
         offered.append(cleaner.CLEAN_DATA)
         handlers[cleaner.TOOL_NAME] = session.handler
     if config.retrieval_mode != "force_off":

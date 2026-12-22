@@ -29,6 +29,7 @@ TOOL_NAME = "clean_data"
 MODES = ("force_off", "force_on", "auto")
 ROLES = ("metric", "dimension", "time", "filter")
 QUERY_TYPES = ("descriptive", "diagnostic", "predictive", "comparative", "exploratory")
+GLOSSARY_KEYS = ("column", "meaning", "unit", "value_semantics", "notes")  # U.2
 EXECUTION_STATUSES = ("executed", "skipped", "failed", "unknown")
 SKIP_REASONS = ("confidence_gate", "dependency_not_met", "other")
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0)
@@ -108,7 +109,8 @@ class CleaningSession:
 
     def __init__(self, settings: Settings, transport, *, run_uid: str, artifact_root,
                  store: VersionStore, budget: Budget, health: dict,
-                 sleep=time.sleep, clock=time.monotonic):
+                 glossary: list | None = None, sleep=time.sleep, clock=time.monotonic):
+        self.glossary = glossary or []
         self.settings, self.transport, self.run_uid = settings, transport, run_uid
         self.artifact_root = Path(artifact_root).resolve()
         self.artifact_root.mkdir(parents=True, exist_ok=True)
@@ -159,7 +161,7 @@ class CleaningSession:
                                       "matched_from": c["name"], "match": "exact"}
                                      for c in args["columns"]]},
             "column_scope": {"columns": columns, "profiling": "restrict", "mutation": "advisory"},
-            "glossary": [], "glossary_coverage": "absent",
+            **self._glossary(header),
             names.CONSTRAINTS_KEY: {
                 "constraint_contract_version": names.CONSTRAINT_CONTRACT_VERSION,
                 "permissions": {"write_columns": list(args["write_columns"]),
@@ -167,6 +169,15 @@ class CleaningSession:
                                 "schema_change": False},
                 "unit_price_rules": [dict(r) for r in rules]},
         }
+
+    def _glossary(self, header: list) -> dict:
+        """The entries whose column the table has; coverage is over its columns."""
+        entries = [{k: e[k] for k in GLOSSARY_KEYS if k in e}
+                   for e in self.glossary if e.get("column") in header]
+        covered = {e["column"] for e in entries}
+        coverage = ("absent" if not covered else
+                    "full" if covered >= set(header) else "partial")
+        return {"glossary": entries, "glossary_coverage": coverage}
 
     # ---------------------------------------------------------------- calls
     def _charge(self, run_id: str, usage: dict | None, lost: bool = False) -> None:
