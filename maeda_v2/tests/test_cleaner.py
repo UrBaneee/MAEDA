@@ -294,3 +294,18 @@ def test_a_repair_step_and_the_repaired_count_are_shown_as_inferred(tmp_path):
     assert out.error_code is None, out.content
     assert "- repair_magnitude: executed" in out.content
     assert "1 amounts repaired (the new values are inferred from the unit-price rule" in out.content
+
+
+def test_conversion_counts_are_a_line_per_column_and_none_without_counts(tmp_path):
+    def counted(reply):
+        reply["constraint_enforcement"]["number_conversion"] = [
+            {"column": c, "converted": 1, "blanked": 0, "unresolved": 0, "unconverted": 0}
+            for c in ("revenue", "units")]
+        return reply
+
+    made, *_ = session(tmp_path, StubCleaner(clean_dataset=[counted]))
+    content = made.handler(ARGS).content
+    assert content.count("cells written as text were turned into numbers") == 2
+    (tmp_path / "b").mkdir()
+    made, *_ = session(tmp_path / "b", StubCleaner())
+    assert "written as text" not in made.handler(ARGS).content

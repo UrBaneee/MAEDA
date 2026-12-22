@@ -178,3 +178,7 @@ def test_amounts_written_as_text_are_counted(server, tmp_path):
     assert out.error_code is None, (out.content, out.record)
     assert out.record["constraint_enforcement"]["number_conversion"] == [
         {"column": "revenue", "converted": 1, "blanked": 1, "unresolved": 1, "unconverted": 0}]
+    assert ("Column revenue, this call: 1 cells written as text were turned into numbers, 1 "
+            "placeholder words were blanked (some may since have been filled), 1 cells could not "
+            "be read as one number and were not converted, 0 cells still hold a number or a "
+            "placeholder written as text.") in out.content

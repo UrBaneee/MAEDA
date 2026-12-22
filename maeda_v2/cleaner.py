@@ -478,6 +478,13 @@ def render(reply: dict, report: dict, before: dict, after: dict, outcome: str) -
             f"{rule['rows_flagged']} rows inconsistent with the rule, "
             f"{rule['rows_repaired']} amounts repaired (the new values are inferred from the "
             "unit-price rule, not recorded values).")
+    for count in report["number_conversion"]:
+        lines.append(
+            f"Column {count['column']}, this call: {count['converted']} cells written as text "
+            f"were turned into numbers, {count['blanked']} placeholder words were blanked (some "
+            f"may since have been filled), {count['unresolved']} cells could not be read as one "
+            f"number and were not converted, {count['unconverted']} cells still hold a number or "
+            "a placeholder written as text.")
     if outcome == "published":
         lines.append("Variables already loaded do not change; use "
                      f"load_version('{after['version_id']}').")
