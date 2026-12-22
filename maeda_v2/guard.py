@@ -362,3 +362,19 @@ def record(checks: Checks, judge: Judge | None) -> dict:
         "model": judge.model, "sampling_params": judge.sampling_params,
         "max_output_tokens": judge.max_output_tokens, "prices": asdict(judge.prices),
         "prompt_sha256": sha256_text(JUDGE_PROMPT)}}
+
+
+def from_settings(entry: dict | None, benchmark: str, roles: dict, make_client) -> dict:
+    """The `RunConfig` fields for a settings file's `guardrail` entry:
+    `{benchmark: {"checks": {Checks fields}, "judge": bool}}`, or null for none.
+    A benchmark that is not listed is refused. The judge is the role `guardrail`."""
+    if entry is None:
+        return {}
+    if benchmark not in entry or set(entry[benchmark]) != {"checks", "judge"}:
+        raise ValueError(f"guardrail.{benchmark} needs exactly `checks` and `judge`")
+    mine, judge = entry[benchmark], None
+    if mine["judge"]:
+        role = roles["guardrail"]
+        judge = Judge(make_client(role), role.model, role.sampling_params,
+                      role.max_output_tokens, role.prices)
+    return {"checks": Checks(**mine["checks"]), "judge": judge}

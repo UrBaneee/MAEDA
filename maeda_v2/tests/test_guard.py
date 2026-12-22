@@ -182,3 +182,17 @@ def test_a_full_run_is_checked_retried_and_branched(tmp_path):
         forked = branch.fork(result.directory, tmp_path / "b", client, at=2,
                              guardrail=result.guard)
     assert forked["terminal"]["state"] == terminal.SAFE_REFUSAL
+
+
+def test_settings_are_per_benchmark():
+    class Role:
+        model, sampling_params, max_output_tokens = "j", {"temperature": 0}, 100
+        prices = budget.Prices(1, 1, 1)
+    entry = {"eventbench2": {"checks": vars(STRICT), "judge": True},
+             "dabstep": {"checks": vars(STRICT), "judge": False}}
+    made = guard.from_settings(entry, "eventbench2", {"guardrail": Role}, lambda role: "c")
+    assert made["checks"] == STRICT and made["judge"].client == "c"
+    assert guard.from_settings(entry, "dabstep", {}, None)["judge"] is None
+    assert guard.from_settings(None, "dabstep", {}, None) == {}
+    with pytest.raises(ValueError):
+        guard.from_settings(entry, "h1", {}, None)
