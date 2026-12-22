@@ -18,7 +18,7 @@ from .test_agent import config
 
 REPO = Path(os.environ.get("CLEANER_REPO", Path.home() / "agentic-data-cleaner-v2"))
 PYTHON = Path(os.environ.get("CLEANER_PYTHON", Path.home() / "anaconda3/bin/python3"))
-COMMIT = "7f419a2"  # constraint contract "2" and 2.7 #51
+COMMIT = "dd7eb38"  # the K1-K13 text with hash 77c0b55b
 UID = "fedcba9876543210" * 2
 ARGS = {"columns": [{"name": "revenue", "role": "metric"}, {"name": "units", "role": "metric"},
                     {"name": "product", "role": "dimension"}], "write_columns": ["revenue"]}
@@ -34,8 +34,6 @@ pytestmark = pytest.mark.skipif(not have_commit(), reason="Cleaner code not avai
 
 
 def table():
-    # A numeric row id and no date column: with one, the rule planner sees
-    # near-duplicate dates and proposes a fuzzy dedup instead of the exact one.
     rows = [["n", "product", "revenue", "units"]]
     for i in range(40):
         rows.append([str(i), "w" if i % 2 else "g",
@@ -95,9 +93,9 @@ class LosesFirstCleanReply:
         return reply
 
 
-def session(tmp_path, transport, answered):
+def session(tmp_path, transport, answered, text=None):
     (tmp_path / "versions").mkdir()
-    (tmp_path / "sales.csv").write_text(table())
+    (tmp_path / "sales.csv").write_text(text or table())
     store = VersionStore(tmp_path / "versions", tmp_path / "versions.jsonl",
                          registry.Registry(UID))
     store.init(tmp_path / "sales.csv")
@@ -137,6 +135,24 @@ def test_without_write_permission_the_amounts_stay(server, tmp_path):
     assert "rows 41 -> 40" in out.content
     lines = (store.versions_dir / f"{store.current['version_id']}.csv").read_text().splitlines()
     assert sum(line.split(",")[2] == "" for line in lines[1:]) == 1
+
+
+def test_a_fuzzy_plan_still_removes_only_the_exact_copy(server, tmp_path):
+    # With a date column the rule planner sees near-duplicate dates and plans a
+    # fuzzy dedup on it; under these permissions K6 runs it over whole rows.
+    text = table().replace("n,product", "date,product", 1).split("\n")
+    for i, line in enumerate(text[1:-1], 1):
+        n, rest = line.split(",", 1)
+        text[i] = f"2024-01-{int(n) % 28 + 1:02d},{rest}"
+    made, store, _ = session(tmp_path, server[0], server[1], "\n".join(text))
+    rows = store.current["rows"]
+    out = made.handler(ARGS)
+    assert out.error_code is None, (out.content, out.record)
+    kept = (store.versions_dir / "v1.csv").read_text().splitlines()[1:]
+    removed = rows - len(kept)
+    before = text[1:-1]
+    assert removed == len(before) - len({line for line in before}) and removed >= 1
+    assert "- deduplicate: executed" in out.content, out.content
 
 
 def test_a_second_call_with_nothing_to_do(server, tmp_path):

@@ -2,7 +2,8 @@
 
 FROZEN. The binding text is handoff V2 appendix V.1 (S1-S18, call protocol "1",
 2.7 #34) and appendix JJ.3 (K1-K13, constraint contract "2", 2.7 #50 and #52,
-which replaces V.2). The execution contract
+with the K6
+and K9 wording agreed on 2026-12-21, which replaces V.2). The execution contract
 "2" is 2.7 #27 (J.3). The frozen lists live here; `cleaner.py` reads and writes
 those fields and checks replies against the lists. A change needs a proposal,
 the affected owners and a new version.
@@ -10,7 +11,7 @@ the affected owners and a new version.
 S15 was extended by one health key, `rule_fallback_allowed` (user agreed
 2026-12-21, appendix Y.6 text unchanged).
 
-SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 bfe2c5c2...318a.
+SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 77c0b55b...613f.
 """
 from __future__ import annotations
 
