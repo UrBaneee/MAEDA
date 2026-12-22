@@ -57,7 +57,11 @@ def _tool_steps(directory: Path) -> dict[int, dict]:
             if run["error_code"] is None:
                 info = run["output"]
                 text = (directory / info["file"]).read_text(encoding="utf-8")
-                outputs.append(text[:info["shown_chars"]])
+                text = text[:info["shown_chars"]]
+                spans = (run.get("tool_record") or {}).get("content_spans")
+                if spans is not None:  # retrieval: passage text only, not ids or dates
+                    text = "\n".join(text[start:end] for start, end in spans)
+                outputs.append(text)
             if run["tool"] == "python" and run["error_code"] != "invalid_arguments":
                 call = record["tool_calls"][run["call_index"]]
                 code.append(json.loads(call["function"]["arguments"])["code"])

@@ -85,6 +85,16 @@ class Budget:
         self.charges.append(entry)
         return entry
 
+    def charge_retrieval(self, embed_tokens: int, rerank_tokens: int, cost_usd: float,
+                         *, estimated: bool) -> dict:
+        """Embedding and rerank spend: money of the run, not model tokens."""
+        self.cost_usd += cost_usd
+        self.estimated_calls += estimated
+        entry = {"source": "retrieval", "embed_tokens": embed_tokens,
+                 "rerank_tokens": rerank_tokens, "cost_usd": cost_usd, "estimated": estimated}
+        self.charges.append(entry)
+        return entry
+
     @property
     def tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens

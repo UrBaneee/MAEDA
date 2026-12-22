@@ -3,8 +3,8 @@
 The caller supplies the question, a frozen input manifest, the model client and
 every limit. `cleaner_mode` is one of the three arms: `force_off` has no
 `clean_data` tool, `force_on` asks for it first, `auto` leaves it to the agent.
-Retrieval does not exist yet, so its switch is `force_off`. No guardrail is
-wired: answers are recorded as `unverified`.
+`retrieval_mode` is the same for `search_documents` and `read_chunks`, which are
+offered together. No guardrail is wired: answers are recorded as `unverified`.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import (citations, cleaner, final_answer, health, prompt, run_header, shared_names,
-               terminal, tools)
+               retrieval, terminal, tools)
 from .budget import Budget, Limits, Prices
 from .canon import canonical_json, sha256_file, sha256_json, sha256_text
 from .protocol import RunProtocol
@@ -56,6 +56,9 @@ class RunConfig:
     cleaner_mode: str = "force_off"
     cleaner: cleaner.Settings | None = None  # required unless force_off
     cleaner_transport: object = None  # has `call(tool, arguments, timeout_s)`
+    retrieval_mode: str = "force_off"
+    retrieval: retrieval.Settings | None = None  # required unless force_off
+    retrieval_transport: object = None
 
 
 class CleanerUnhealthy(RuntimeError):
@@ -102,12 +105,14 @@ def _code_identity() -> dict:
 def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
     glossary = ({"status": "missing"} if task.glossary is None
                 else {"status": "loaded", "sha256": sha256_text(task.glossary)})
-    cleaning = ({} if config.cleaner_mode == "force_off"
+    services = ({} if config.cleaner_mode == "force_off"
                 else {"cleaner_settings": config.cleaner.record()})
+    if config.retrieval_mode != "force_off":
+        services["retrieval_settings"] = config.retrieval.record()
     return run_header.build(
         run_uid=run_uid, benchmark=task.benchmark, question_id=task.question_id,
         trial=task.trial, arm=task.arm, cleaner_mode=config.cleaner_mode,
-        retrieval_mode="force_off", **cleaning,
+        retrieval_mode=config.retrieval_mode, **services,
         config_frozen=config.config_frozen, strict_mode=True, model=config.model,
         sampling_params=params, limits=asdict(config.limits), prices=asdict(config.prices),
         sandbox_image_id=config.sandbox_image_id, manifest_sha256=sha256_json(task.manifest),
@@ -129,6 +134,13 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     if config.cleaner_mode != "force_off" and \
             (config.cleaner is None or config.cleaner_transport is None):
         raise ValueError("a run with clean_data needs cleaner settings and a transport")
+    if config.retrieval_mode not in retrieval.MODES:
+        raise ValueError(f"retrieval_mode must be one of {retrieval.MODES}")
+    if config.retrieval_mode != "force_off" and \
+            (config.retrieval is None or config.retrieval_transport is None):
+        raise ValueError("a run with retrieval needs retrieval settings and a transport")
+    if config.cleaner_mode == config.retrieval_mode == "force_on":
+        raise ValueError("only one tool can be asked for first")
     params = {**config.sampling_params, "max_tokens": cap}
     header = _header(task, config, run_uid, params)
     (directory / "header.json").write_text(canonical_json(header), encoding="utf-8")
@@ -174,6 +186,12 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
             artifact_root=directory / "cleaner", store=store, budget=budget, health=answered)
         offered.append(cleaner.CLEAN_DATA)
         handlers[cleaner.TOOL_NAME] = session.handler
+    if config.retrieval_mode != "force_off":
+        found = retrieval.RetrievalSession(
+            config.retrieval, config.retrieval_transport, run_uid=run_uid, budget=budget)
+        offered += [retrieval.SEARCH_DOCUMENTS, retrieval.READ_CHUNKS]
+        handlers[retrieval.SEARCH] = found.search_handler
+        handlers[retrieval.READ] = found.read_handler
     sandbox_config = SandboxConfig(image_id=config.sandbox_image_id,
                                    cell_timeout_s=config.cell_timeout_s)
     with Sandbox(sandbox_config, bundle.data_dir, bundle.versions_dir) as sandbox:
@@ -198,7 +216,8 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
                           bundle.registry, config.doc_output_limit_chars), **handlers},
             budget=budget, trace=trace,
             initial_messages=messages, output_limit_chars=config.output_limit_chars,
-            first_tool=cleaner.TOOL_NAME if config.cleaner_mode == "force_on" else None)
+            first_tool=cleaner.TOOL_NAME if config.cleaner_mode == "force_on" else
+            retrieval.SEARCH if config.retrieval_mode == "force_on" else None)
         while run.terminal is None:
             run.step(client)
     if bundle.registry.denials:
