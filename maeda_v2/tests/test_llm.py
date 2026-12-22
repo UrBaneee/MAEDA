@@ -1,11 +1,15 @@
 import hashlib
 import json
+import socket
+import time
 
 import pytest
 
+from maeda_v2.budget import Budget, Limits, Prices
 from maeda_v2.canon import sha256_json
 from maeda_v2.llm import ChatClient
-from maeda_v2.protocol import ModelCallError
+from maeda_v2.protocol import ModelCallError, RunProtocol, ToolOutcome
+from maeda_v2.trace import Trace, steps
 
 from .stub_model import call, serve
 
@@ -27,6 +31,8 @@ def test_body_is_the_request_the_trace_hashes():
     assert (usage["prompt_tokens"], usage["completion_tokens"],
             usage["cached_prompt_tokens"]) == (100, 20, 40)
     assert response["failed_attempts"] == [] and response["model"] == "stub-model"
+    [attempt] = response["attempts"]
+    assert attempt["connected"] and attempt["error"] is None and attempt["seconds"] >= 0
 
 
 def test_server_errors_are_retried_and_counted():
@@ -50,6 +56,70 @@ def test_refused_connection_is_not_billed():
     with pytest.raises(ModelCallError) as caught:
         client.complete(REQUEST)
     assert caught.value.attempts == []
+
+
+def test_connecting_has_its_own_timeout_and_is_not_billed(monkeypatch):
+    waited = []
+
+    def never(address, timeout=None, source_address=None):
+        waited.append(timeout)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", never)
+    client = ChatClient("https://example.invalid/v1", "k", timeout_s=600, max_attempts=2,
+                        retry_wait_s=0, proxies={})
+    with pytest.raises(ModelCallError) as caught:
+        client.complete(REQUEST)
+    assert waited == [10, 10] and caught.value.attempts == []
+    assert [a["connected"] for a in caught.value.log] == [False, False]
+
+
+def test_a_silent_tls_handshake_ends_at_the_connect_timeout():
+    with socket.create_server(("127.0.0.1", 0)) as server:  # accepts, never answers
+        client = ChatClient(f"https://127.0.0.1:{server.getsockname()[1]}/v1", "k",
+                            timeout_s=30, max_attempts=1, retry_wait_s=0, connect_timeout_s=0.3)
+        started = time.monotonic()
+        with pytest.raises(ModelCallError) as caught:
+            client.complete(REQUEST)
+    assert time.monotonic() - started < 5 and caught.value.attempts == []
+
+
+def test_a_slow_reply_keeps_the_long_timeout_and_is_billed():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/v1"
+        client = ChatClient(url, "k", timeout_s=0.8, max_attempts=1, retry_wait_s=0,
+                            connect_timeout_s=0.1)
+        with pytest.raises(ModelCallError) as caught:
+            client.complete(REQUEST)
+    assert caught.value.attempts == [None]
+    [attempt] = caught.value.log
+    assert attempt["connected"] and attempt["seconds"] > 0.7
+
+
+def test_a_silent_proxy_tunnel_ends_at_the_connect_timeout():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        proxy = f"http://127.0.0.1:{server.getsockname()[1]}"
+        client = ChatClient("https://example.invalid/v1", "k", timeout_s=30, max_attempts=1,
+                            retry_wait_s=0, connect_timeout_s=0.3, proxies={"https": proxy})
+        with pytest.raises(ModelCallError) as caught:
+            client.complete(REQUEST)
+    assert caught.value.attempts == [] and caught.value.log[0]["seconds"] < 5
+
+
+def test_each_step_records_when_it_ran_and_how_long(tmp_path):
+    budget = Budget(Limits(max_tokens=10**6, max_cost_usd=1, final_reserve_tokens=0,
+                           final_reserve_usd=0, max_output_tokens=100, wall_clock_guard_s=600),
+                    Prices(input=1, cached_input=1, output=1))
+    trace = Trace(tmp_path / "trace")
+    schema = {"type": "function", "function": {"name": "python", "parameters": {}}}
+    run = RunProtocol(model="m", sampling_params={}, tools=[schema],
+                      handlers={"python": lambda args: ToolOutcome("1")}, budget=budget,
+                      trace=trace, initial_messages=REQUEST["messages"], output_limit_chars=100)
+    with serve(CALL) as (client, _):
+        run.step(client)
+    [record] = steps(tmp_path / "trace")
+    assert record["started_utc"].endswith("+00:00")
+    assert record["attempts"][0]["connected"] and record["tool_runs"][0]["seconds"] >= 0
 
 
 def test_plain_http_only_on_this_machine():

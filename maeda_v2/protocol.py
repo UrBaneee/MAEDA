@@ -10,13 +10,15 @@ The ReAct loop, prompts, real tools and the model client are T2: a caller does
 `while run.terminal is None: run.step(client)`.
 
 `client.complete(request)` returns `{message, usage, model, finish_reason,
-failed_attempts?}` or raises `ModelCallError`.
+failed_attempts?, attempts?}` or raises `ModelCallError`. `attempts` (seconds,
+connected, error of each) is only copied into the step record.
 """
 from __future__ import annotations
 
 import json
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Callable
 
 from . import final_answer, guardrail_status, terminal, tool_errors
@@ -120,6 +122,7 @@ class RunProtocol:
         chars = len(canonical_json(request))
         record = {
             "step": self.budget.steps + 1, "forced_final": forced,
+            "started_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "request_sha256": sha256_json(request),
             "request_without_messages": {k: v for k, v in request.items() if k != "messages"},
             "messages_in_request": len(request["messages"]),
@@ -131,10 +134,12 @@ class RunProtocol:
             for usage in exc.attempts:
                 self.budget.charge(usage, chars)
             self.trace.add_step({**record, "model_error": str(exc)[:500],
+                                 "attempts": getattr(exc, "log", None),
                                  "messages_after_step": len(self.trace.messages),
                                  "budget_after": self.budget.snapshot()})
             return self._finish(environment="model_call_failed")
         record["failed_attempts"] = response.get("failed_attempts") or []
+        record["attempts"] = response.get("attempts")
         for usage in record["failed_attempts"]:
             self.budget.charge(usage, chars)
         self.budget.charge(response.get("usage"), chars)
@@ -278,6 +283,7 @@ class RunProtocol:
         return self._tool(call, name, args, record)
 
     def _tool(self, call, name, args, record) -> dict | None:
+        started = time.monotonic()
         try:
             try:
                 outcome = self.handlers[name](args)
@@ -298,13 +304,14 @@ class RunProtocol:
         except Exception as exc:  # noqa: BLE001 - a defect in a tool ends the run
             record["tool_exception"] = f"{type(exc).__name__}: {exc}"[:500]
             return {"pipeline": f"tool_exception:{type(exc).__name__}"}
+        seconds = round(time.monotonic() - started, 3)
         runs = record.setdefault("tool_runs", [])
         label = f"step_{record['step']:02d}" + (f"_{len(runs) + 1}" if runs else "")
         view, info = self.trace.model_view(label, outcome.content,
                                            outcome.output_limit or self.output_limit)
         runs.append({"call_index": record["tool_calls"].index(call), "tool": name,
                      "output": info, "tool_record": outcome.record,
-                     "error_code": outcome.error_code})
+                     "error_code": outcome.error_code, "seconds": seconds})
         self._reply(call, f"[step {record['step']}]\n{view}")  # the number to cite
         if outcome.kernel_rebuilt:
             self.budget.kernel_rebuilds += 1

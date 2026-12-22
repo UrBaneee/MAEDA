@@ -28,7 +28,8 @@ class _Replay:
         self.response = {"message": message, "usage": record.get("usage"),
                          "model": record.get("response_model"),
                          "finish_reason": record.get("finish_reason"),
-                         "failed_attempts": record.get("failed_attempts")}
+                         "failed_attempts": record.get("failed_attempts"),
+                         "attempts": record.get("attempts")}
 
     def complete(self, request):
         return self.response
