@@ -68,6 +68,23 @@ class Budget:
         self.charges.append(entry)
         return entry
 
+    def charge_external(self, prompt: int, cached: int, completion: int, prices: Prices,
+                        *, estimated: bool, source: str) -> dict:
+        """A model call another service made for this run, at its own prices. It
+        does not change what the next call of the run is expected to cost."""
+        cached = min(cached, prompt)
+        cost = ((prompt - cached) * prices.input + cached * prices.cached_input
+                + completion * prices.output) / 1e6
+        self.prompt_tokens += prompt
+        self.cached_prompt_tokens += cached
+        self.completion_tokens += completion
+        self.cost_usd += cost
+        self.estimated_calls += estimated
+        entry = {"source": source, "prompt_tokens": prompt, "cached_prompt_tokens": cached,
+                 "completion_tokens": completion, "cost_usd": cost, "estimated": estimated}
+        self.charges.append(entry)
+        return entry
+
     @property
     def tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens

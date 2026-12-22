@@ -3,8 +3,9 @@
 FROZEN. The binding text is handoff V2 appendix V.1 (S1-S18, call protocol "1",
 2.7 #34) and appendix JJ.3 (K1-K13, constraint contract "2", 2.7 #50 and #52,
 which replaces V.2). The execution contract
-"2" is 2.7 #27 (J.3). This is the only module in `maeda_v2` that may spell these
-names. A change needs a proposal, the affected owners and a new version.
+"2" is 2.7 #27 (J.3). The frozen lists live here; `cleaner.py` reads and writes
+those fields and checks replies against the lists. A change needs a proposal,
+the affected owners and a new version.
 
 S15 was extended by one health key, `rule_fallback_allowed` (user agreed
 2026-12-21, appendix Y.6 text unchanged).

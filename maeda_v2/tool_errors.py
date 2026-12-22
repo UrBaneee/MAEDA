@@ -41,7 +41,7 @@ _TABLE = {
     "INDEX_NOT_FOUND": ENVIRONMENT,
     "INDEX_CONFIG_MISMATCH": ENVIRONMENT,
     "INVALID_COLLECTION": ENVIRONMENT,
-    # Data Cleaner (names not frozen). A planning failure keeps the committed
+    # Data Cleaner (appendix V.1). A planning failure keeps the committed
     # version, in strict mode too; no rule-planner fallback.
     names.ERR_PLANNING_FAILED: RECOVERABLE,
     names.ERR_RUN_IN_PROGRESS: RECOVERABLE,
@@ -52,6 +52,10 @@ _TABLE = {
     names.ERR_PERMISSION_VIOLATION: MCP,
     "uncoded_tool_error": MCP,
     "contract_violation": MCP,
+    # ours: the call ended without a new version; the run goes on
+    "cleaner_error": RECOVERABLE,
+    "cleaning_not_adopted": RECOVERABLE,
+    "cleaning_outcome_unknown": RECOVERABLE,
     "connection": MCP,
 }
 

@@ -1,8 +1,10 @@
 """One task, one run: the minimal ReAct loop (T2).
 
 The caller supplies the question, a frozen input manifest, the model client and
-every limit. `clean_data` and retrieval do not exist yet, so both switches are
-`force_off`. No guardrail is wired: answers are recorded as `unverified`.
+every limit. `cleaner_mode` is one of the three arms: `force_off` has no
+`clean_data` tool, `force_on` asks for it first, `auto` leaves it to the agent.
+Retrieval does not exist yet, so its switch is `force_off`. No guardrail is
+wired: answers are recorded as `unverified`.
 """
 from __future__ import annotations
 
@@ -10,13 +12,15 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import citations, final_answer, prompt, run_header, shared_names, terminal, tools
+from . import (citations, cleaner, final_answer, health, prompt, run_header, shared_names,
+               terminal, tools)
 from .budget import Budget, Limits, Prices
 from .canon import canonical_json, sha256_file, sha256_json, sha256_text
 from .protocol import RunProtocol
 from .registry import TASK_DOC, ManifestError, materialize
 from .sandbox.runner import FORMAL_IMAGE_ID, Sandbox, SandboxConfig, SandboxUnavailable
 from .trace import Trace
+from .transport import ToolCallError, TransportError
 from .versions import VersionStore
 
 _PACKAGE = Path(__file__).resolve().parent
@@ -49,6 +53,27 @@ class RunConfig:
     config_frozen: bool = False
     sandbox_image_id: str = FORMAL_IMAGE_ID
     roles: dict | None = None  # `roles.record(...)`, for the header
+    cleaner_mode: str = "force_off"
+    cleaner: cleaner.Settings | None = None  # required unless force_off
+    cleaner_transport: object = None  # has `call(tool, arguments, timeout_s)`
+
+
+class CleanerUnhealthy(RuntimeError):
+    pass
+
+
+def _cleaner_health(config: RunConfig) -> dict:
+    """Asked before the first paid model call (S15, K12)."""
+    try:
+        answer = config.cleaner_transport.call("health", {}, config.cleaner.call_timeout_s)
+    except (TransportError, ToolCallError) as exc:
+        raise CleanerUnhealthy(f"no health answer: {exc}") from exc
+    problems = health.problems("v2", answer)
+    if "quality_contract_version" not in answer:
+        problems.append("missing key quality_contract_version")
+    if problems:
+        raise CleanerUnhealthy("; ".join(problems))
+    return answer
 
 
 @dataclass
@@ -77,9 +102,12 @@ def _code_identity() -> dict:
 def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
     glossary = ({"status": "missing"} if task.glossary is None
                 else {"status": "loaded", "sha256": sha256_text(task.glossary)})
+    cleaning = ({} if config.cleaner_mode == "force_off"
+                else {"cleaner_settings": config.cleaner.record()})
     return run_header.build(
         run_uid=run_uid, benchmark=task.benchmark, question_id=task.question_id,
-        trial=task.trial, arm=task.arm, cleaner_mode="force_off", retrieval_mode="force_off",
+        trial=task.trial, arm=task.arm, cleaner_mode=config.cleaner_mode,
+        retrieval_mode="force_off", **cleaning,
         config_frozen=config.config_frozen, strict_mode=True, model=config.model,
         sampling_params=params, limits=asdict(config.limits), prices=asdict(config.prices),
         sandbox_image_id=config.sandbox_image_id, manifest_sha256=sha256_json(task.manifest),
@@ -96,6 +124,11 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     cap = config.limits.max_output_tokens
     if config.sampling_params.get("max_tokens", cap) != cap:
         raise ValueError("max_tokens must equal limits.max_output_tokens")
+    if config.cleaner_mode not in cleaner.MODES:
+        raise ValueError(f"cleaner_mode must be one of {cleaner.MODES}")
+    if config.cleaner_mode != "force_off" and \
+            (config.cleaner is None or config.cleaner_transport is None):
+        raise ValueError("a run with clean_data needs cleaner settings and a transport")
     params = {**config.sampling_params, "max_tokens": cap}
     header = _header(task, config, run_uid, params)
     (directory / "header.json").write_text(canonical_json(header), encoding="utf-8")
@@ -103,9 +136,11 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     try:
         result = _run(task, config, params, client, directory, run_uid, trace,
                       Path(inputs_root or directory / "inputs"))
-    except (SandboxUnavailable, ManifestError) as exc:  # before the first model call
-        state = terminal.resolve(environment="sandbox_unavailable"
-                                 if isinstance(exc, SandboxUnavailable) else "input_changed")
+    except (SandboxUnavailable, ManifestError, CleanerUnhealthy) as exc:
+        # before the first model call
+        state = terminal.resolve(environment={
+            SandboxUnavailable: "sandbox_unavailable", CleanerUnhealthy: "cleaner_unhealthy",
+        }.get(type(exc), "input_changed"))
         trace.write_json("result.json", {"terminal": state.as_dict(), "answer": None,
                                          "error": f"{type(exc).__name__}: {exc}"[:500]})
         result = RunResult(directory, state, None)
@@ -122,9 +157,23 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
 def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -> RunResult:
     bundle = materialize(task.manifest, task.source_root, inputs_root, run_uid, task.transforms)
     primary = bundle.primary
+    store = None
     if primary is not None and primary.suffix == ".csv":
-        VersionStore(bundle.versions_dir, directory / "versions.jsonl",
-                     bundle.registry).init(primary)
+        store = VersionStore(bundle.versions_dir, directory / "versions.jsonl", bundle.registry)
+        store.init(primary)
+    budget = Budget(config.limits, config.prices)
+    offered, handlers = [], {}
+    if config.cleaner_mode != "force_off" and store is None:
+        if config.cleaner_mode == "force_on":
+            raise ValueError("force_on needs a primary CSV table")
+    elif config.cleaner_mode != "force_off":
+        answered = _cleaner_health(config)
+        (directory / "cleaner_health.json").write_text(canonical_json(answered), encoding="utf-8")
+        session = cleaner.CleaningSession(
+            config.cleaner, config.cleaner_transport, run_uid=run_uid,
+            artifact_root=directory / "cleaner", store=store, budget=budget, health=answered)
+        offered.append(cleaner.CLEAN_DATA)
+        handlers[cleaner.TOOL_NAME] = session.handler
     sandbox_config = SandboxConfig(image_id=config.sandbox_image_id,
                                    cell_timeout_s=config.cell_timeout_s)
     with Sandbox(sandbox_config, bundle.data_dir, bundle.versions_dir) as sandbox:
@@ -143,12 +192,13 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
             inline_limit_chars=config.inline_doc_max_chars, glossary=task.glossary)
         run = RunProtocol(
             model=config.model, sampling_params=params,
-            tools=[tools.PYTHON, tools.READ_DOCUMENT],
+            tools=[tools.PYTHON, tools.READ_DOCUMENT, *offered],
             handlers={"python": tools.python_handler(sandbox),
                       "read_document": tools.read_document_handler(
-                          bundle.registry, config.doc_output_limit_chars)},
-            budget=Budget(config.limits, config.prices), trace=trace,
-            initial_messages=messages, output_limit_chars=config.output_limit_chars)
+                          bundle.registry, config.doc_output_limit_chars), **handlers},
+            budget=budget, trace=trace,
+            initial_messages=messages, output_limit_chars=config.output_limit_chars,
+            first_tool=cleaner.TOOL_NAME if config.cleaner_mode == "force_on" else None)
         while run.terminal is None:
             run.step(client)
     if bundle.registry.denials:
