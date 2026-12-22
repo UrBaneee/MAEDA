@@ -1,0 +1,180 @@
+"""The guardrail on a submitted answer: the code checks on hand-made traces, the
+judge and the retry against stub models. Nothing leaves this machine."""
+import json
+from decimal import Decimal
+
+import pytest
+
+from maeda_v2 import agent, branch, budget, guard, terminal, trace
+from maeda_v2.protocol import ModelCallError, ToolOutcome
+
+from .stub_model import call, serve
+from .test_agent import config, final, task
+from .test_protocol import FakeModel, answer, drive, make, py
+from .test_sandbox import needs_image
+
+STRICT = guard.Checks(bad_step="fail", value_not_in_output="fail", literal_in_code="fail",
+                      unseen_doc="fail", answer_numbers="seen", literal_min_digits=3)
+
+
+@pytest.mark.parametrize("text,found", [
+    ("sales fell 12.5% in 2023-08", ["12.5"]),
+    ("from 2022 to 2024, Q3 2024 and March 2023", []),
+    ("€1,234.50 on 5 August 2024", ["1234.50"]),
+    ("fee ids 384, 394", ["384", "394"]),
+    ("a change of -0.5", ["-0.5"]),
+    ("in 2023 there were 7", ["2023", "7"]),  # a bare year stays; the question exempts it
+])
+def test_numbers_leave_dates_out(text, found):
+    assert guard.numbers(text) == [Decimal(x) for x in found]
+
+
+@pytest.mark.parametrize("shown,value,transform,expected", [
+    ("12.3456", "12.35", "none", True), ("12.3456", "12", "none", True),
+    ("12.3456", "12.36", "none", False), ("0.4213", "42.13", "percent", True),
+    ("0.4213", "42", "none", True), ("1234567", "1.23", "million", True),
+    ("1234567", "1.23", "none", False), ("-12", "12", "none", False),
+])
+def test_rounding_and_the_allowed_forms(shown, value, transform, expected):
+    assert guard.shows({Decimal(shown)}, Decimal(value), transform) is expected
+
+
+def run_of(tmp_path, *steps):
+    """A trace of python steps given as (code, output, error_code)."""
+    made = trace.Trace(tmp_path / "trace")
+    made.add_message({"role": "user", "content": "What was it in 2023? Round to 2 places."})
+    for number, (code, output, error) in enumerate(steps, 1):
+        _, info = made.model_view(f"step_{number:02d}", output, 1000)
+        made.add_step({"step": number, "tool_calls": [call("python", {"code": code})],
+                       "tool_runs": [{"call_index": 0, "tool": "python", "output": info,
+                                      "tool_record": {}, "error_code": error}]})
+    return made
+
+
+def kinds(made, checks=STRICT, **fields):
+    args = {"answer": "x", "explanation": "", "supporting_steps": [1], **fields}
+    found = guard.check(made.directory, made.messages, args, checks)
+    return sorted(f["kind"] for f in found if f["fails"])
+
+
+def claim(value, step=1, **extra):
+    return {"value": value, "step": step, "locator": "stdout", **extra}
+
+
+def test_what_fails_and_what_does_not(tmp_path):
+    made = run_of(tmp_path, ("df.total()", "total 1234.5678\n", None),
+                  ("boom", "Error (code_error): x", "code_error"),
+                  ("print(999.5)", "999.5\n", None),
+                  ("df[df.id == 1234.5678].fee", "fee 3\n", None))
+    assert kinds(made, answer="1234.57", claims=[claim("1,234.57")]) == []
+    assert kinds(made, answer="2023", claims=[]) == []  # the question's own number
+    assert kinds(made, answer="3", supporting_steps=[4]) == []  # too short to call typed in
+    assert kinds(made, supporting_steps=[2]) == ["bad_step"]
+    assert kinds(made, supporting_steps=[9]) == ["bad_step"]
+    assert kinds(made, claims=[claim("777")]) == ["value_not_in_output"]
+    assert kinds(made, answer="888.1") == ["answer_number_never_seen"]
+    assert kinds(made, answer="999.5") == ["literal_in_code"]
+    assert kinds(made, claims=[claim("999.5", 3)]) == ["literal_in_code"]
+    # a number an earlier step computed may be typed into a later one
+    assert kinds(made, answer="1234.5678", claims=[claim("1234.5678")]) == []
+    # words are recorded only, as is a number that only the explanation states
+    assert kinds(made, answer="NL", claims=[claim("NL")], explanation="about 4321") == []
+
+
+def test_the_actions_are_settings(tmp_path):
+    made = run_of(tmp_path, ("print(999.5)", "999.5\n", None))
+    lenient = guard.Checks(bad_step="record", value_not_in_output="record",
+                           literal_in_code="record", unseen_doc="record",
+                           answer_numbers="record", literal_min_digits=3)
+    wrong = dict(answer="999.5 and 5555", supporting_steps=[7], cited_doc_ids=["doc_9"],
+                 claims=[claim("777")])
+    assert kinds(made, lenient, **wrong) == []
+    claimed = guard.Checks(**{**vars(lenient), "answer_numbers": "claimed"})
+    assert kinds(made, claimed, answer="999.5") == ["answer_number_without_claim"]
+    assert kinds(made, claimed, answer="999.5", claims=[claim("999.5")]) == []
+    with pytest.raises(ValueError):
+        guard.Checks(**{**vars(lenient), "bad_step": "ignore"})
+
+
+def test_a_cited_document_must_have_been_seen(tmp_path):
+    made = run_of(tmp_path)
+    text = "[1] chunk_id=doc_1#0 doc_id=doc_1\nThe outage."
+    _, info = made.model_view("step_01", text, 1000)
+    made.add_step({"step": 1, "tool_calls": [], "tool_runs": [{
+        "call_index": 0, "tool": "search_documents", "output": info, "error_code": None,
+        "tool_record": {"chunks": [{"doc_id": "doc_1"}],
+                        "content_spans": [[text.index("The"), len(text)]]}}]})
+    assert kinds(made, cited_doc_ids=["doc_1", "doc_1#0"]) == []
+    assert kinds(made, cited_doc_ids=["doc_2"]) == ["unseen_doc"]
+
+
+class JudgeModel:
+    def __init__(self, content):
+        self.content, self.requests = content, []
+
+    def complete(self, request):
+        self.requests.append(request)
+        if isinstance(self.content, Exception):
+            raise self.content
+        return {"message": {"role": "assistant", "content": self.content},
+                "usage": {"prompt_tokens": 500, "completion_tokens": 40},
+                "finish_reason": "stop", "model": "judge-stub"}
+
+
+def judged(tmp_path, content, *replies, **limits):
+    judge = guard.Judge(JudgeModel(content), "judge-stub", {"temperature": 0}, 200,
+                        budget.Prices(1, 1, 1))
+    run = make(tmp_path, **limits)
+    run.guardrail = guard.Guard(STRICT, "q", judge).bound(run.trace, run.budget)
+    drive(run, FakeModel(*replies))
+    return run, judge.client
+
+
+@pytest.mark.parametrize("content,status", [
+    ('{"passed": true, "reasons": []}', "pass"),
+    ('```json\n{"passed": true}\n```', "pass"),
+    ("I think it is fine", "unverified"),
+    (ModelCallError("down"), "unverified"),
+])
+def test_the_judge_reply(tmp_path, content, status):
+    run, client = judged(tmp_path, content, answer("done"))
+    assert run.terminal.state == terminal.SUCCESS and run.guardrail_status == status
+    assert [c["source"] for c in run.budget.charges] == ["model", "guardrail"]
+    assert client.requests[0]["messages"][1]["content"].startswith("QUESTION:\nq")
+
+
+def test_one_retry_with_the_reason_then_refusal(tmp_path):
+    fail = '{"passed": false, "reasons": ["no passage states this cause"]}'
+    run, client = judged(tmp_path, fail, answer("done"), answer("done"))
+    assert (run.terminal.state, run.terminal.detail) == (terminal.SAFE_REFUSAL, "final_refusal")
+    assert len(client.requests) == 2 and run.answer is None
+    told = [m["content"] for m in run.trace.messages if m["role"] == "tool"]
+    assert told[0] == "Not accepted by the checks: no passage states this cause"
+
+
+def test_a_code_finding_is_not_sent_to_the_judge(tmp_path):
+    run, client = judged(tmp_path, '{"passed": true}', answer("4711"), answer("done"))
+    assert run.terminal.state == terminal.SUCCESS and run.answer["answer"] == "done"
+    assert len(client.requests) == 1
+    assert [r["status"] for r in run.guardrail_rounds] == ["fail", "pass"]
+    report = json.loads((run.trace.directory / "guardrail_step_01.json").read_text())
+    assert report["findings"][-1]["kind"] == "answer_number_never_seen"
+
+
+@needs_image
+def test_a_full_run_is_checked_retried_and_branched(tmp_path):
+    python = call("python", {"code": "load_version('v0').amount.sum()"})
+    replies = [python, final("31.5", 1), final("30.0", 1)]
+    with serve(*replies) as (client, seen):
+        result = agent.run_task(task(tmp_path), config(checks=STRICT), client, tmp_path / "out")
+    assert result.terminal.state == terminal.SUCCESS and result.answer["answer"] == "30.0"
+    header = json.loads((result.directory / "header.json").read_text())
+    assert header["guardrail"]["judge"] is None
+    assert header["guardrail"]["checks"]["answer_numbers"] == "seen"
+    result_json = json.loads((result.directory / "trace/result.json").read_text())
+    assert [r["status"] for r in result_json["guardrail_rounds"]] == ["fail", "pass"]
+    assert "31.5 is not in the output" in json.loads(seen[2]["body"])["messages"][-1]["content"]
+    with serve(final("99.0", 1)) as (client, _):  # step 2 had failed: no room left at 2
+        forked = branch.fork(result.directory, tmp_path / "b", client, at=2,
+                             guardrail=result.guard)
+    assert forked["terminal"]["state"] == terminal.SAFE_REFUSAL

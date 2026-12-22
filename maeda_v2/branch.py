@@ -84,7 +84,7 @@ def _forced_step(header, main_trace, records, directory, client, at, guardrail):
             shutil.copyfile(main_trace / ran["output"]["file"], directory / ran["output"]["file"])
     run = RunProtocol(model=header["model"], sampling_params=params, tools=[], handlers={},
                       budget=budget, trace=trace, initial_messages=messages,
-                      output_limit_chars=1, guardrail=guardrail)
+                      output_limit_chars=1)
     run.guardrail_rounds = [r["guardrail"] for r in prior if "guardrail" in r]
     if run.guardrail_rounds:
         run.guardrail_status = run.guardrail_rounds[-1]["status"]
@@ -93,6 +93,13 @@ def _forced_step(header, main_trace, records, directory, client, at, guardrail):
     main_step = records[at - 1]
     reuse = ("model_error" not in main_step
              and sha256_json(run.request(True)) == main_step["request_sha256"])
+    if reuse and "guardrail" in main_step:  # the same answer keeps its verdict
+        verdict = main_step["guardrail"]
+        run.guardrail = lambda args: (verdict["status"], verdict["reasons"])
+    elif hasattr(guardrail, "bound"):
+        run.guardrail = guardrail.bound(trace, budget)
+    else:
+        run.guardrail = guardrail
     if reuse:
         every, _ = context_after(main_trace, at)
         client = _Replay(main_step, every[len(messages)])

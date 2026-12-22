@@ -4,7 +4,8 @@ The caller supplies the question, a frozen input manifest, the model client and
 every limit. `cleaner_mode` is one of the three arms: `force_off` has no
 `clean_data` tool, `force_on` asks for it first, `auto` leaves it to the agent.
 `retrieval_mode` is the same for `search_documents` and `read_chunks`, which are
-offered together. No guardrail is wired: answers are recorded as `unverified`.
+offered together. Without `checks` in the config no guardrail runs and answers are recorded as
+`unverified`.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import (citations, cleaner, final_answer, health, prompt, run_header, shared_names,
+from . import (citations, cleaner, final_answer, guard, health, prompt, run_header, shared_names,
                retrieval, terminal, tools)
 from .budget import Budget, Limits, Prices
 from .canon import canonical_json, sha256_file, sha256_json, sha256_text
@@ -60,6 +61,8 @@ class RunConfig:
     retrieval_mode: str = "force_off"
     retrieval: retrieval.Settings | None = None  # required unless force_off
     retrieval_transport: object = None
+    checks: guard.Checks | None = None  # the guardrail's code checks
+    judge: guard.Judge | None = None  # its judge of the wording; needs `checks`
 
 
 class CleanerUnhealthy(RuntimeError):
@@ -86,6 +89,15 @@ class RunResult:
     terminal: terminal.Terminal
     answer: dict | None
     cleaning_arm_invalid: bool = False
+    guard: object = None  # for `branch.fork`
+
+
+def _guard(task: Task, config: RunConfig):
+    if config.checks is None:
+        if config.judge is not None:
+            raise ValueError("a guardrail judge needs the code checks")
+        return None
+    return guard.Guard(config.checks, task.question, config.judge)
 
 
 def _code_identity() -> dict:
@@ -118,7 +130,9 @@ def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
         sampling_params=params, limits=asdict(config.limits), prices=asdict(config.prices),
         sandbox_image_id=config.sandbox_image_id, manifest_sha256=sha256_json(task.manifest),
         code=_code_identity(), glossary=glossary, cleaner_has_w5=False,
-        roles=config.roles or {}, step_branch=config.limits.max_steps)
+        roles=config.roles or {}, step_branch=config.limits.max_steps,
+        **({} if config.checks is None
+           else {"guardrail": guard.record(config.checks, config.judge)}))
 
 
 def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) -> RunResult:
@@ -146,6 +160,7 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     if config.cleaner_mode == config.retrieval_mode == "force_on":
         raise ValueError("only one tool can be asked for first")
     params = {**config.sampling_params, "max_tokens": cap}
+    checked = _guard(task, config)
     header = _header(task, config, run_uid, params)
     (directory / "header.json").write_text(canonical_json(header), encoding="utf-8")
     trace = Trace(directory / "trace")
@@ -167,6 +182,7 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
         "terminal": result.terminal.as_dict(),
         "cleaning_arm_invalid": result.cleaning_arm_invalid,
         "answer": scored}), encoding="utf-8")
+    result.guard = checked
     return result
 
 
@@ -220,6 +236,8 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
                       "read_document": tools.read_document_handler(
                           bundle.registry, config.doc_output_limit_chars), **handlers},
             budget=budget, trace=trace,
+            guardrail=None if config.checks is None
+            else _guard(task, config).bound(trace, budget),
             initial_messages=messages, output_limit_chars=config.output_limit_chars,
             first_tool=cleaner.TOOL_NAME if config.cleaner_mode == "force_on" else
             retrieval.SEARCH if config.retrieval_mode == "force_on" else None)
