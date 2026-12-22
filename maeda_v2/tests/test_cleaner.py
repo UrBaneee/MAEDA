@@ -239,3 +239,23 @@ def test_an_unhealthy_cleaner_stops_before_any_paid_call(tmp_path):
         result = agent.run_task(sales_task(tmp_path), run_config, client, tmp_path / "out")
     assert seen == [] and result.terminal.state == terminal.ENVIRONMENT_ERROR
     assert result.terminal.detail == "cleaner_unhealthy"
+
+
+def test_one_step_may_be_blocked_for_several_reasons(tmp_path):
+    def two(reply):
+        entry = {"step_id": "s1", "mcp_tool": "handle_missing", "effect": "columns_excluded",
+                 "reason": "numeric_fill_not_allowed", "columns": ["revenue"]}
+        other = {**entry, "reason": "column_not_writable", "columns": ["region"]}
+        reply["constraint_enforcement"]["blocked"] += [entry, other]
+        return reply
+
+    made, _, _, _ = session(tmp_path, StubCleaner(clean_dataset=[two]))
+    assert ("- handle_missing: executed; left out: numeric_fill_not_allowed [revenue]; "
+            "left out: column_not_writable [region]") in made.handler(ARGS).content
+
+
+def test_a_refused_constraints_block_is_reported(tmp_path):
+    made, _, store, _ = session(tmp_path, StubCleaner(
+        clean_dataset=[error("invalid_constraints")]))
+    assert made.handler(ARGS).error_code == "invalid_constraints"
+    assert store.current["version_id"] == "v0"

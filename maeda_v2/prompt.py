@@ -11,7 +11,7 @@ NO_GLOSSARY = "No sales glossary is provided for this data set."
 SYSTEM = """You are a data analyst. Answer the question from the data files and documents of this task.
 
 - In your first reply, restate the question in one or two sentences in the message text, together with your first tool call.
-- Call exactly one tool in each reply.
+- Work step by step and check your result before calling final_answer.
 - When you are done, call final_answer. Put only the answer itself in `answer`, following the answer guidelines.
 - Each tool result begins with its step number. List in `supporting_steps` the steps the answer rests on, and for each number in the answer add a claim with the value, the step whose output shows it and where in that output."""
 

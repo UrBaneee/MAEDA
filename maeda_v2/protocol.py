@@ -178,7 +178,8 @@ class RunProtocol:
         if not calls:
             record["no_tool_call"] = True
             self.trace.add_message({"role": "user", "content":
-                                    "Call one tool. Use final_answer when you are done."})
+                                    "Please continue using the tools. Call "
+                                    "final_answer when you are done."})
             return None
         if forced:
             return self._forced(calls, record)

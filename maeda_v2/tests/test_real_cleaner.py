@@ -18,7 +18,7 @@ from .test_agent import config
 
 REPO = Path(os.environ.get("CLEANER_REPO", Path.home() / "agentic-data-cleaner-v2"))
 PYTHON = Path(os.environ.get("CLEANER_PYTHON", Path.home() / "anaconda3/bin/python3"))
-COMMIT = "a6b6510"  # constraint contract "2"
+COMMIT = "7f419a2"  # constraint contract "2" and 2.7 #51
 UID = "fedcba9876543210" * 2
 ARGS = {"columns": [{"name": "revenue", "role": "metric"}, {"name": "units", "role": "metric"},
                     {"name": "product", "role": "dimension"}], "write_columns": ["revenue"]}
