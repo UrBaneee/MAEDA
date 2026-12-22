@@ -269,3 +269,15 @@ print(pd.Series([10.0, 20.0]).sum(), [np.int64(3), np.float64(0.5)], np.bool_(Tr
 pd.Series([1, 2]).sum()
 """)
     assert out == "30.0 [3, 0.5] True\n3\n"
+
+
+@needs_image
+def test_a_clearly_empty_result_gets_one_neutral_note(shared):
+    box, _, _ = shared
+    frame = "import pandas as pd\ndf = pd.DataFrame({'a': [1.0, 2.0], 'b': [None, None]})\n"
+    assert "[note: entirely missing in the result: b]" in run(box, frame + "df")
+    assert "[note: the result has no rows]" in run(box, frame + "df[df.a > 5]")
+    assert "[note: the result has no rows]" in run(box, frame + "df[df.a > 5].a")
+    assert "[note: every value of the result is missing]" in run(box, frame + "df.b")
+    for quiet in ("df[['a']]", "df.a.sum()", "[]", "print(df[df.a > 5])"):
+        assert "[note" not in run(box, frame + quiet)

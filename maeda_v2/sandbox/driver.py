@@ -103,6 +103,21 @@ def _profile(name):
             "duplicate_row_count": int(frame.duplicated().sum())}
 
 
+def _note(value):
+    """One neutral fact about a result that is clearly empty, else None."""
+    pandas = sys.modules.get("pandas")
+    if pandas is None or not isinstance(value, (pandas.DataFrame, pandas.Series)):
+        return None
+    if len(value) == 0:
+        return "[note: the result has no rows]"
+    if isinstance(value, pandas.Series):
+        return "[note: every value of the result is missing]" if value.isna().all() else None
+    empty = [str(name) for name, missing in value.isna().all().items() if missing]
+    if empty:
+        return f"[note: entirely missing in the result: {', '.join(empty[:10])}]"
+    return None
+
+
 def _run_cell(code):
     tree = ast.parse(code)
     last = None
@@ -113,6 +128,12 @@ def _run_cell(code):
         value = eval(compile(last, "<cell>", "eval"), _globals)
         if value is not None:
             print(repr(value))
+            try:
+                note = _note(value)
+            except Exception:  # noqa: BLE001 - a hint never fails a cell
+                note = None
+            if note:
+                print(note)
 
 
 def _handle(request, watch):
