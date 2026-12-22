@@ -8,6 +8,10 @@ code finding outranks the judge, and a judge that errors leaves the answer
 `unverified`. No check sees the truth of a question, and none asks whether a
 number is right. `locator` and undeclared transforms are recorded, never failed.
 
+A number the code prints after typing it in is caught only when the digits stand
+in the code: one built from a variable or from a sum of typed numbers passes. A
+comma-joined run of digits passes as one number or as a list.
+
 What counts as a failure is a setting (`Checks`); nothing is filled in here.
 """
 from __future__ import annotations
@@ -22,7 +26,7 @@ from .budget import Prices
 from .canon import canonical_json, sha256_text
 from .protocol import ModelCallError
 
-VERSION = "1"
+VERSION = "2"
 ACTIONS = ("fail", "record")
 ANSWER_NUMBERS = ("seen", "claimed", "record")
 
@@ -58,16 +62,66 @@ def without_dates(text: str) -> str:
     return _DATES.sub(" ", text)
 
 
-def numbers(text: str) -> list[Decimal]:
-    """Numbers stated in a sentence or a value: currency and percent signs are
-    ignored, the Unicode minus is a minus, commas are read as thousands separators
-    where they group digits."""
+# A run of digits with any commas in it: `1,250` may be one number or a list of two.
+_TOKEN = re.compile(r"(?<![\w.])-?\d+(?:,\d+)*(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_THOUSANDS = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_WORD_AFTER = re.compile(r"\s*(thousand|million|billion)\b|(k|M|bn)\b", re.I)
+_SHORT = {"k": "thousand", "m": "million", "bn": "billion"}
+_FALL_BEFORE = re.compile(
+    r"\b(?:fell|falls?|fallen|decreas(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|drop(?:s|ped|ping)?"
+    r"|down|lower|reduc(?:ed|es|tion)|shr[au]nk|shrinks?|contract(?:ed|ion))\b(?:\s+(?:by|of))?"
+    r"(?:\s+(?:about|approximately|around|roughly|nearly))?\s*~?\s*\Z", re.I)
+_FALL_AFTER = re.compile(
+    r"\s*(?:%|percent\b|percentage points?\b)?\s*"
+    r"(?:decrease|decline|drop|fall|reduction|contraction|lower|down|less|fewer)\b", re.I)
+
+
+@dataclass(frozen=True)
+class Stated:
+    """One number, or one comma-joined run of them, as a text states it."""
+    readings: tuple  # each a tuple of numbers: the thousands reading, the list reading
+    scale: str = "none"  # the scale word written next to it
+    fall: bool = False  # the wording next to it says a decrease
+
+    @property
+    def value(self) -> Decimal:
+        return self.readings[0][0]
+
+
+def stated(text: str) -> list[Stated]:
     text = re.sub(r"(?<![\w.])-[$€£¥](?=\d)", "-", text.replace("\u2212", "-"))  # -$5
     text = re.sub(r"[$€£¥]", " ", without_dates(text))
     found = []
-    for match in citations._GROUPED.findall(text):
-        found.append(Decimal(match.replace(",", "")))
+    for match in _TOKEN.finditer(text):
+        token, readings = match[0], []
+        if "," not in token or _THOUSANDS.fullmatch(token):
+            readings.append((Decimal(token.replace(",", "")),))
+        parts = token.split(",")
+        # a list of thousands groups has no part like `000` or `045`
+        if len(parts) > 1 and not any(len(p) > 1 and p[0] == "0" and p[1] != "."
+                                      for p in parts):
+            listed = tuple(Decimal(p) for p in parts)
+            if readings:
+                readings.append(listed)
+            else:
+                found += [Stated(((v,),)) for v in listed]
+                continue
+        word = _WORD_AFTER.match(text, match.end())
+        scale = (word[1] or word[2]) if word else "none"
+        if word and word[2] == "m":  # `5 m` and `5m` are metres or minutes
+            scale = "none"
+        scale = _SHORT.get(scale.lower(), scale.lower())
+        fall = bool(_FALL_BEFORE.search(text, max(0, match.start() - 60), match.start())
+                    or _FALL_AFTER.match(text, match.end()))
+        found.append(Stated(tuple(readings), scale, fall))
     return found
+
+
+def numbers(text: str) -> list[Decimal]:
+    """Numbers stated in a sentence or a value: currency and percent signs are
+    ignored, the Unicode minus is a minus, commas are read as thousands separators
+    where they group digits. The checks also allow the list reading (`stated`)."""
+    return [v for s in stated(text) for v in s.readings[0]]
 
 
 def _places(value: Decimal) -> int:
@@ -78,7 +132,8 @@ def _digits(value: Decimal) -> int:
     return len("".join(map(str, value.as_tuple().digits)).strip("0"))
 
 
-_SCALE = {"thousand": Decimal("0.001"), "million": Decimal("0.000001")}
+_SCALE = {"thousand": Decimal("0.001"), "million": Decimal("0.000001"),
+          "billion": Decimal("0.000000001")}
 
 
 def shows(shown: set, value: Decimal, transform: str = "none") -> bool:
@@ -101,6 +156,23 @@ def shows(shown: set, value: Decimal, transform: str = "none") -> bool:
             except InvalidOperation:
                 continue
     return False
+
+
+def _read(shown: set, item: Stated, transforms: tuple, fall: bool = False) -> list | None:
+    """`[(number, transform)]` of the first reading that is shown in full, else None.
+    A decrease stated in words may be shown with the opposite sign."""
+    for reading in item.readings:
+        matched = []
+        for value in reading:
+            signs = (value, -value) if (fall or item.fall) and value > 0 else (value,)
+            hit = next(((v, t) for v in signs for t in (item.scale, *transforms)
+                        if shows(shown, v, t)), None)
+            if hit is None:
+                break
+            matched.append(hit)
+        else:
+            return matched
+    return None
 
 
 # ---- the checks ------------------------------------------------------------------
@@ -189,11 +261,18 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list
     if not answer["supporting_steps"]:
         found("no_supporting_step", "no step is cited", "record")
 
+    said = stated(answer["answer"])
+    explained = stated(answer["explanation"])
+    falls = {v for s in said + explained if s.fall for r in s.readings for v in r}
     claimed: set = set()
+    scales: dict = {}  # a value's transform, as a claim declares it
     for claim in answer.get("claims") or []:
         transform, value = claim.get("transform", "none"), claim["value"]
-        stated = numbers(value)
-        claimed |= set(stated)
+        items = stated(value)
+        for item in items:
+            for reading in item.readings:
+                claimed |= set(reading)
+                scales.update(dict.fromkeys(reading, transform))
         status = citations._step_status(steps, claim["step"])
         if status != "ok":
             found("bad_step", f"the claim {value!r} cites step {claim['step']}, which "
@@ -201,37 +280,39 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list
                      else "ended in an error"), checks.bad_step)
             continue
         shown = citations._numbers(steps[claim["step"]]["output"])
-        if not stated:
+        if not items:
             if value.strip() and value.strip() not in steps[claim["step"]]["output"]:
                 found("text_not_in_output",
                       f"{value!r} is not in the output of step {claim['step']}", "record")
             continue
-        for item in stated:
-            if not shows(shown, item, transform):
+        for item in items:
+            matched = _read(shown, item, (transform, "none"), item.value in falls)
+            if matched is None:
                 found("value_not_in_output",
-                      f"the value {item} is not in the output of step {claim['step']}",
+                      f"the value {item.value} is not in the output of step {claim['step']}",
                       checks.value_not_in_output)
-            elif _typed_in(item, transform, given, seen, checks.literal_min_digits):
-                found("literal_in_code", f"the value {item} is written into the code that "
+            elif any(_typed_in(v, t, given, seen, checks.literal_min_digits) for v, t in matched):
+                found("literal_in_code", f"the value {item.value} is written into the code that "
                       "printed it; compute it from the data", checks.literal_in_code)
 
-    for item in numbers(answer["answer"]):
-        if checks.answer_numbers == "claimed" and item not in claimed \
-                and -item not in claimed:
+    for item in said:
+        if checks.answer_numbers == "claimed" and not any(
+                all(v in claimed or -v in claimed for v in r) for r in item.readings):
             found("answer_number_without_claim",
-                  f"the number {item} in the answer has no claim", "fail")
-        if not shows(everything, item):
+                  f"the number {item.value} in the answer has no claim", "fail")
+        matched = _read(everything, item, (scales.get(item.value, "none"), "none"))
+        if matched is None:
             found("answer_number_never_seen",
-                  f"the number {item} in the answer appears in no tool output",
+                  f"the number {item.value} in the answer appears in no tool output",
                   "record" if checks.answer_numbers == "record" else "fail")
-        elif _typed_in(item, "none", given, seen, checks.literal_min_digits):
-            found("literal_in_code", f"the value {item} is written into the code that "
+        elif any(_typed_in(v, t, given, seen, checks.literal_min_digits) for v, t in matched):
+            found("literal_in_code", f"the value {item.value} is written into the code that "
                   "printed it; compute it from the data", checks.literal_in_code)
-    stated = set(numbers(answer["explanation"]))
-    for item in sorted(stated - claimed):
-        if not shows(everything, item):
+    for item in explained:
+        if not any(all(v in claimed for v in r) for r in item.readings) \
+                and _read(everything, item, (scales.get(item.value, "none"), "none")) is None:
             found("explanation_number_never_seen",
-                  f"the number {item} in the explanation appears in no tool output", "record")
+                  f"the number {item.value} in the explanation appears in no tool output", "record")
 
     cited = answer.get("cited_doc_ids") or []
     if cited:

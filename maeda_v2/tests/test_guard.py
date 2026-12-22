@@ -192,6 +192,81 @@ def test_a_full_run_is_checked_retried_and_branched(tmp_path):
     assert forked["terminal"]["state"] == terminal.SAFE_REFUSAL
 
 
+@pytest.mark.parametrize("output,answer_text,claims,fails", [
+    # a list written without spaces
+    ("[123, 345, 560]", "123,345,560", [], False),
+    ("[101, 102, 1003]", "101,102,1003", [], False),
+    ("123345560", "123,345,560", [], False),
+    ("[123, 345]", "123,345,560", [], True),
+    ("[2, 500]", "2,500", [], False),
+    ("2 and 0", "2,000", [], True),
+    # a scale word next to the number, or declared by a claim with the same value
+    ("1250000", "1.25 million", [], False),
+    ("1250000", "1.25M", [], False),
+    ("768438.73", "768.4k", [], False),
+    ("1250000", "1.25", [claim("1.25", transform="million")], False),
+    ("1250000", "1.25 m", [], True),
+    ("1250000", "1.35 million", [], True),
+    # a fall stated in words
+    ("-0.0395", "fell by 3.95%", [], False),
+    ("-0.0395", "a decrease of about 3.95%", [], False),
+    ("-3.95", "3.95% lower", [], False),
+    ("-3.95", "fell by 3.95%", [claim("3.95")], False),
+    ("-3.95", "3.95%", [], True),
+    ("-3.95", "grew by 3.95%", [], True),
+    ("-3.95", "fell to 3.95", [], True),
+])
+def test_how_a_stated_number_is_read(tmp_path, output, answer_text, claims, fails):
+    made = run_of(tmp_path, ("print(x)", output, None))
+    found = guard.check(made.directory, made.messages, {
+        "answer": answer_text, "explanation": "", "supporting_steps": [1], "claims": claims},
+        STRICT)
+    assert any(f["fails"] for f in found) is fails, found
+
+
+def steps_of(result):
+    path = result.directory / "trace/steps.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def guarded(tmp_path, replies, **kw):
+    with serve(*replies) as (client, _):
+        result = agent.run_task(task(tmp_path), config(**{"checks": STRICT, **kw}), client,
+                                tmp_path / "out")
+    ended = json.loads((result.directory / "trace/result.json").read_text())
+    return result, [r["status"] for r in ended["guardrail_rounds"]]
+
+
+SUM = call("python", {"code": "load_version('v0').amount.sum()"})
+
+
+@needs_image
+def test_rejected_twice_ends_refused_and_keeps_the_draft(tmp_path):
+    result, rounds = guarded(tmp_path, [SUM, final("31.5", 1), final("32.5", 1)])
+    assert (result.terminal.state, result.terminal.detail) == ("safe_refusal", "final_refusal")
+    assert result.answer is None and rounds == ["fail", "fail"]
+    last = steps_of(result)[-1]
+    assert last["guardrail"]["status"] == "fail"
+    assert json.loads(last["tool_calls"][0]["function"]["arguments"])["answer"] == "32.5"
+
+
+@needs_image
+def test_rejected_on_the_last_step_ends_refused(tmp_path):
+    result, rounds = guarded(tmp_path, [SUM, final("31.5", 1)],
+                             limits=config(max_steps=2).limits)
+    assert (result.terminal.state, result.terminal.detail) == ("safe_refusal", "final_refusal")
+    assert rounds == ["fail"] and result.answer is None
+
+
+@needs_image
+def test_a_judge_error_delivers_the_answer_as_unverified(tmp_path):
+    judge = guard.Judge(JudgeModel(ModelCallError("down")), "judge-stub", {}, 200,
+                        budget.Prices(1, 1, 1))
+    result, rounds = guarded(tmp_path, [SUM, final("30.0", 1)], judge=judge)
+    assert result.terminal.state == terminal.SUCCESS and result.answer["answer"] == "30.0"
+    assert rounds == ["unverified"]
+
+
 def test_settings_are_per_benchmark():
     class Role:
         model, sampling_params, max_output_tokens = "j", {"temperature": 0}, 100
