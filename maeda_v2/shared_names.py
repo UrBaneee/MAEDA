@@ -11,7 +11,7 @@ the affected owners and a new version.
 S15 was extended by one health key, `rule_fallback_allowed` (user agreed
 2026-12-21, appendix Y.6 text unchanged).
 
-SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 8faf8881...98bb.
+SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 40ba1897...64fa.
 """
 from __future__ import annotations
 
