@@ -18,7 +18,7 @@ from .test_agent import config
 
 REPO = Path(os.environ.get("CLEANER_REPO", Path.home() / "agentic-data-cleaner-v2"))
 PYTHON = Path(os.environ.get("CLEANER_PYTHON", Path.home() / "anaconda3/bin/python3"))
-COMMIT = "3f7240e"  # CLEANER_LLM_MAX_TOKENS, steps required
+COMMIT = "36114fe"  # short plan form, confidence null
 UID = "fedcba9876543210" * 2
 ARGS = {"columns": [{"name": "revenue", "role": "metric"}, {"name": "units", "role": "metric"},
                     {"name": "product", "role": "dimension"}], "write_columns": ["revenue"]}
