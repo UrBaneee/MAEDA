@@ -21,6 +21,7 @@ _PRICING: dict[str, dict[str, float]] = {
     "gpt-5.4-mini":            {"input": 0.00075, "output": 0.0045},
     # GLM-5.3-Flash via DMXAPI: 0.632 / 2.212 CNY per million tokens at 7.2 CNY per USD.
     "glm-5.3-flash": {"input": 0.0000878, "output": 0.000307},
+    "claude-haiku-5-5": {"input": 0.0001, "output": 0.0005},
     # OpenAI — still callable, prices current as of the date above
     "gpt-4o":                  {"input": 0.0025,  "output": 0.01},
     "gpt-4o-mini":             {"input": 0.00015, "output": 0.0006},

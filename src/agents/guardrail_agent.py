@@ -117,12 +117,12 @@ def _build_llm():
     if settings.llm_provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
         return ChatAnthropic(
-            model=model, temperature=0.0,
+            model=model, temperature=settings.llm_temperature,
             max_tokens=settings.max_tokens_per_call, api_key=settings.anthropic_api_key or "sk-no-key",
         )
     from langchain_openai import ChatOpenAI
     return ChatOpenAI(
-        model=model, temperature=0.0,
+        model=model, temperature=settings.llm_temperature,
         max_tokens=settings.max_tokens_per_call, api_key=settings.openai_api_key or "sk-no-key",
     )
 
