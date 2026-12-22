@@ -6,7 +6,7 @@ import time
 import pytest
 
 from maeda_v2 import waiting
-from maeda_v2.budget import Budget, Limits, Prices
+from maeda_v2.budget import Budget, Limits, Prices, provider_cny
 from maeda_v2.canon import sha256_json
 from maeda_v2.llm import ChatClient
 from maeda_v2.protocol import ModelCallError, RunProtocol, ToolOutcome
@@ -162,6 +162,46 @@ def test_waiting_does_not_count_against_the_wall_clock(tmp_path):
     now[0] = 1601.0
     run.step(client)
     assert run.terminal.detail == "wall_clock_guard"
+
+
+def test_an_overloaded_service_is_waited_for_and_not_billed():
+    with serve((529, {}), CALL, max_attempts=2, busy_retries=5) as (client, seen):
+        response = client.complete(REQUEST)
+    assert len(seen) == 2 and response["failed_attempts"] == []
+
+
+def test_a_refused_forced_final_answer_ends_the_run_as_an_environment_error(tmp_path):
+    budget = Budget(Limits(max_tokens=10**6, max_cost_usd=1, final_reserve_tokens=0,
+                           final_reserve_usd=0, max_output_tokens=100, wall_clock_guard_s=600,
+                           max_steps=1), Prices(input=1, cached_input=1, output=1))
+    schema = {"type": "function", "function": {"name": "final_answer", "parameters": {}}}
+    run = RunProtocol(model="m", sampling_params={}, tools=[schema], handlers={}, budget=budget,
+                      trace=Trace(tmp_path / "trace"), initial_messages=REQUEST["messages"],
+                      output_limit_chars=100)
+    with serve((400, {"error": "tool_choice not supported"})) as (client, seen):
+        run.step(client)
+    assert json.loads(seen[0]["body"])["tool_choice"] == {
+        "type": "function", "function": {"name": "final_answer"}}
+    assert len(seen) == 1 and budget.cost_usd == 0
+    assert (run.terminal.state, run.terminal.detail) == ("environment_error", "model_call_failed")
+
+
+def test_a_long_prompt_costs_more_all_of_it():
+    prices = Prices(0.1, 0.01, 0.5, long_prompt_tokens=100_000, long_prompt_factor=5)
+    assert prices.cost(100_000, 0, 1000) == pytest.approx((100_000 * 0.1 + 1000 * 0.5) / 1e6)
+    assert prices.cost(100_001, 0, 1000) == pytest.approx(5 * (100_001 * 0.1 + 1000 * 0.5) / 1e6)
+    budget = Budget(Limits(max_tokens=10**7, max_cost_usd=0.06, final_reserve_tokens=0,
+                           final_reserve_usd=0, max_output_tokens=10_000,
+                           wall_clock_guard_s=600), prices)
+    budget.last_prompt_tokens = 89_000
+    assert not budget.must_force_final()  # the next prompt stays under the line
+    budget.last_prompt_tokens = 95_000  # the next one would be over it
+    assert budget.must_force_final()
+
+
+def test_the_yuan_a_service_reports_is_read_from_the_usage():
+    assert provider_cny({"provider_usage": {"cost": "¥0.006842"}}) == 0.006842
+    assert provider_cny({"provider_usage": {}}) is None and provider_cny(None) is None
 
 
 def test_plain_http_only_on_this_machine():

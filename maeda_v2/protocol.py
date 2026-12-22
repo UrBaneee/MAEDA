@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from . import final_answer, guardrail_status, terminal, tool_errors, waiting
-from .budget import Budget
+from .budget import Budget, provider_cny
 from .canon import canonical_json, sha256_json
 from .registry import ManifestError, ResourceDenied
 from .sandbox.runner import SandboxUnavailable
@@ -144,7 +144,9 @@ class RunProtocol:
         record["attempts"] = response.get("attempts")
         for usage in record["failed_attempts"]:
             self.budget.charge(usage, chars)
-        self.budget.charge(response.get("usage"), chars)
+        charged = self.budget.charge(response.get("usage"), chars)
+        record["cost"] = {"ours_usd": charged["cost_usd"],
+                          "provider_cny": provider_cny(response.get("usage"))}
         self.budget.steps += 1
         message = response["message"]
         self.trace.add_message(message)  # verbatim, reasoning content included

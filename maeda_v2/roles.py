@@ -29,7 +29,7 @@ def load(path) -> dict[str, Role]:
 
 
 def record(roles: dict[str, Role]) -> dict:
-    return {name: asdict(role) for name, role in roles.items()}
+    return {name: {**asdict(role), "prices": role.prices.record()} for name, role in roles.items()}
 
 
 def client(role: Role, environ, *, timeout_s: float, max_attempts: int = 3,

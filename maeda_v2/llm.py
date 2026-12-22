@@ -100,10 +100,10 @@ class ChatClient:
             except urllib.error.HTTPError as exc:
                 detail = exc.read(300).decode("utf-8", "replace")
                 error = f"HTTP {exc.code}: {detail}"
-                if exc.code >= 500 or exc.code == 408:
+                if (exc.code >= 500 and exc.code != 529) or exc.code == 408:  # 529: not taken in
                     billed.append(None)
                 retry = exc.code >= 500 or exc.code in _RETRY_STATUS
-                turned_away = exc.code == 429
+                turned_away = exc.code in (429, 529)
                 after = str(exc.headers.get("Retry-After") or "") if turned_away else ""
                 asked_wait = min(float(after), 2 * _BUSY_WAIT_CAP_S) if after.isdigit() else 0.0
             except urllib.error.URLError as exc:  # before a response: refused, DNS, TLS

@@ -443,7 +443,7 @@ def record(checks: Checks, judge: Judge | None) -> dict:
     """For the run header."""
     return {"version": VERSION, "checks": asdict(checks), "judge": None if judge is None else {
         "model": judge.model, "sampling_params": judge.sampling_params,
-        "max_output_tokens": judge.max_output_tokens, "prices": asdict(judge.prices),
+        "max_output_tokens": judge.max_output_tokens, "prices": judge.prices.record(),
         "prompt_sha256": sha256_text(JUDGE_PROMPT)}}
 
 

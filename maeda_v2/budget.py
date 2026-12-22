@@ -12,10 +12,41 @@ from . import terminal
 
 @dataclass(frozen=True)
 class Prices:
-    """USD per million tokens."""
+    """USD per million tokens. A request whose prompt is over `long_prompt_tokens`
+    costs `long_prompt_factor` times as much, all of it."""
     input: float
     cached_input: float
     output: float
+    long_prompt_tokens: int | None = None
+    long_prompt_factor: float = 1.0
+
+    def record(self) -> dict:
+        """For headers and manifests; a flat price is written as before."""
+        data = asdict(self)
+        if self.long_prompt_tokens is None:
+            del data["long_prompt_tokens"], data["long_prompt_factor"]
+        return data
+
+    def cost(self, prompt: int, cached: int, completion: int, *, tier: int | None = None) -> float:
+        """USD of one request; `tier` is the prompt size that picks the rate, when
+        it is not `prompt` itself."""
+        cached = min(cached, prompt)
+        cost = ((prompt - cached) * self.input + cached * self.cached_input
+                + completion * self.output) / 1e6
+        size = prompt if tier is None else tier
+        long = self.long_prompt_tokens is not None and size > self.long_prompt_tokens
+        return cost * self.long_prompt_factor if long else cost
+
+
+def provider_cny(usage: dict | None) -> float | None:
+    """The yuan a service says one request cost (DMXAPI: `usage.cost`, "¥0.006842")."""
+    said = str(((usage or {}).get("provider_usage") or {}).get("cost") or "")
+    if said[:1] not in ("¥", "￥"):
+        return None
+    try:
+        return float(said[1:])
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -55,8 +86,7 @@ class Budget:
         if completion is None:
             completion = self.limits.max_output_tokens
         cached = min(usage.get("cached_prompt_tokens") or 0, prompt)
-        cost = ((prompt - cached) * self.prices.input + cached * self.prices.cached_input
-                + completion * self.prices.output) / 1e6
+        cost = self.prices.cost(prompt, cached, completion)
         self.prompt_tokens += prompt
         self.cached_prompt_tokens += cached
         self.completion_tokens += completion
@@ -73,8 +103,7 @@ class Budget:
         """A model call another service made for this run, at its own prices. It
         does not change what the next call of the run is expected to cost."""
         cached = min(cached, prompt)
-        cost = ((prompt - cached) * prices.input + cached * prices.cached_input
-                + completion * prices.output) / 1e6
+        cost = prices.cost(prompt, cached, completion)
         self.prompt_tokens += prompt
         self.cached_prompt_tokens += cached
         self.completion_tokens += completion
@@ -118,7 +147,7 @@ class Budget:
             return True
         out = self.limits.max_output_tokens
         next_tokens = self.last_prompt_tokens + out
-        next_cost = (self.last_prompt_tokens * self.prices.input + out * self.prices.output) / 1e6
+        next_cost = self.prices.cost(self.last_prompt_tokens, 0, out, tier=next_tokens)
         return (self.limits.max_tokens - self.tokens
                 < next_tokens + self.limits.final_reserve_tokens
                 or self.limits.max_cost_usd - self.cost_usd

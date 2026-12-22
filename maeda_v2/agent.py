@@ -127,7 +127,7 @@ def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
         trial=task.trial, arm=task.arm, cleaner_mode=config.cleaner_mode,
         retrieval_mode=config.retrieval_mode, **services,
         config_frozen=config.config_frozen, strict_mode=True, model=config.model,
-        sampling_params=params, limits=asdict(config.limits), prices=asdict(config.prices),
+        sampling_params=params, limits=asdict(config.limits), prices=config.prices.record(),
         sandbox_image_id=config.sandbox_image_id, manifest_sha256=sha256_json(task.manifest),
         code=_code_identity(), glossary=glossary, cleaner_has_w5=False,
         system_prompt_sha256=sha256_text(prompt.system(config.checks is not None)),
