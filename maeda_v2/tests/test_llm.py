@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from maeda_v2 import waiting
 from maeda_v2.budget import Budget, Limits, Prices
 from maeda_v2.canon import sha256_json
 from maeda_v2.llm import ChatClient
@@ -120,6 +121,47 @@ def test_each_step_records_when_it_ran_and_how_long(tmp_path):
     [record] = steps(tmp_path / "trace")
     assert record["started_utc"].endswith("+00:00")
     assert record["attempts"][0]["connected"] and record["tool_runs"][0]["seconds"] >= 0
+
+
+def test_a_busy_service_is_waited_for_and_the_wait_is_not_the_questions_time():
+    before = waiting.total()
+    with serve((429, {}), (429, {}), (429, {}), CALL, max_attempts=2, busy_retries=5,
+               retry_wait_s=0.05) as (client, seen):
+        response = client.complete(REQUEST)
+    assert len(seen) == 4 and response["failed_attempts"] == []
+    assert len(response["attempts"]) == 4 and waiting.total() - before > 0.08
+
+
+def test_busy_waiting_ends_and_the_ordinary_attempts_still_follow():
+    with serve((429, {}), max_attempts=2, busy_retries=3) as (client, seen):
+        with pytest.raises(ModelCallError) as caught:
+            client.complete(REQUEST)
+    assert len(seen) == 5 and caught.value.attempts == []
+
+
+def test_a_server_error_is_not_waited_for_as_busy():
+    with serve((500, {}), max_attempts=2, busy_retries=5) as (client, seen):
+        with pytest.raises(ModelCallError) as caught:
+            client.complete(REQUEST)
+    assert len(seen) == 2 and len(caught.value.attempts) == 2
+
+
+def test_waiting_does_not_count_against_the_wall_clock(tmp_path):
+    budget = Budget(Limits(max_tokens=10**6, max_cost_usd=1, final_reserve_tokens=0,
+                           final_reserve_usd=0, max_output_tokens=100, wall_clock_guard_s=600),
+                    Prices(input=1, cached_input=1, output=1))
+    now = [0.0]
+    run = RunProtocol(model="m", sampling_params={}, tools=[], handlers={}, budget=budget,
+                      trace=Trace(tmp_path / "trace"), initial_messages=REQUEST["messages"],
+                      output_limit_chars=100, clock=lambda: now[0])
+    waiting.add(1000)
+    now[0] = 1500.0
+    with serve(CALL) as (client, seen):
+        run.step(client)
+    assert len(seen) == 1 and run.terminal is None
+    now[0] = 1601.0
+    run.step(client)
+    assert run.terminal.detail == "wall_clock_guard"
 
 
 def test_plain_http_only_on_this_machine():

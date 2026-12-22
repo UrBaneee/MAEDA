@@ -37,5 +37,7 @@ def client(role: Role, environ, *, timeout_s: float, max_attempts: int = 3,
     key = environ.get(role.key_variable)
     if not key:
         raise RuntimeError(f"{role.key_variable} is not set")
+    # one attempt means exactly one request; otherwise a busy or unreachable
+    # service is waited for (5 s doubling to 60, about a quarter of an hour in all)
     return ChatClient(role.base_url, key, timeout_s=timeout_s, max_attempts=max_attempts,
-                      retry_wait_s=retry_wait_s)
+                      retry_wait_s=retry_wait_s, busy_retries=20 if max_attempts > 1 else 0)

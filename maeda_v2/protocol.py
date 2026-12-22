@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
-from . import final_answer, guardrail_status, terminal, tool_errors
+from . import final_answer, guardrail_status, terminal, tool_errors, waiting
 from .budget import Budget
 from .canon import canonical_json, sha256_json
 from .registry import ManifestError, ResourceDenied
@@ -72,6 +72,7 @@ class RunProtocol:
         self.handlers, self.budget, self.trace = handlers, budget, trace
         self.guardrail, self.output_limit = guardrail, output_limit_chars
         self.clock, self.started = clock, clock()
+        self.waited_before = waiting.total()
         for message in initial_messages:
             trace.add_message(message)
         self.terminal: terminal.Terminal | None = None
@@ -112,7 +113,8 @@ class RunProtocol:
     def step(self, client) -> None:
         if self.terminal is not None:
             raise RuntimeError("the run has ended")
-        if self.clock() - self.started > self.budget.limits.wall_clock_guard_s:
+        waited = waiting.total() - self.waited_before
+        if self.clock() - self.started - waited > self.budget.limits.wall_clock_guard_s:
             return self._finish(environment="wall_clock_guard")
         limit = self.budget.exhausted()
         if limit:

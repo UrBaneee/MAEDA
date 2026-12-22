@@ -8,16 +8,20 @@ from __future__ import annotations
 
 import http.client
 import json
+import random
+import ssl
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from . import waiting
 from .canon import canonical_json
 from .protocol import ModelCallError
 
 _LOOPBACK = ("127.0.0.1", "::1", "localhost")
 _RETRY_STATUS = (408, 429)
+_BUSY_WAIT_CAP_S = 60
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -64,7 +68,7 @@ class _Https(urllib.request.HTTPSHandler):
 class ChatClient:
     def __init__(self, base_url: str, api_key: str, *, timeout_s: float, max_attempts: int,
                  retry_wait_s: float, proxies: dict | None = None,
-                 connect_timeout_s: float = 10):
+                 connect_timeout_s: float = 10, busy_retries: int = 0):
         parts = urlsplit(base_url)
         if parts.scheme != "https" and parts.hostname not in _LOOPBACK:
             raise ValueError("base_url must be https, or http on this machine")
@@ -73,6 +77,7 @@ class ChatClient:
         self.url = base_url.rstrip("/") + "/chat/completions"
         self._key = api_key
         self.timeout_s, self.max_attempts, self.retry_wait_s = timeout_s, max_attempts, retry_wait_s
+        self.busy_retries = busy_retries
         handlers = [_NoRedirect, _Http(connect_timeout_s), _Https(connect_timeout_s)]
         if parts.hostname in _LOOPBACK:
             proxies = {}
@@ -84,8 +89,10 @@ class ChatClient:
         body = canonical_json(request).encode("utf-8")
         billed: list = []  # attempts that failed but may have been billed
         log: list = []  # every attempt: how long it took and how it ended
-        for attempt in range(1, self.max_attempts + 1):
+        attempt, busy = 0, 0
+        while True:
             retry, connected, started = True, True, time.monotonic()
+            turned_away, asked_wait = False, 0.0  # not taken in at all, so not billed
             try:
                 parsed = _parse(self._post(body))
                 log.append(_attempt(started, True, None))
@@ -96,16 +103,29 @@ class ChatClient:
                 if exc.code >= 500 or exc.code == 408:
                     billed.append(None)
                 retry = exc.code >= 500 or exc.code in _RETRY_STATUS
+                turned_away = exc.code == 429
+                after = str(exc.headers.get("Retry-After") or "") if turned_away else ""
+                asked_wait = min(float(after), 2 * _BUSY_WAIT_CAP_S) if after.isdigit() else 0.0
             except urllib.error.URLError as exc:  # before a response: refused, DNS, TLS
                 error = f"connection failed: {exc.reason}"
                 connected = not isinstance(exc.reason, _NotConnected)
+                turned_away = not connected and not isinstance(
+                    exc.reason.__cause__, ssl.SSLCertVerificationError)
                 if isinstance(exc.reason, TimeoutError):
                     billed.append(None)
             except Exception as exc:  # noqa: BLE001 - timeout, reset, unusable body
                 error = f"{type(exc).__name__}: {exc}"
                 billed.append(None)
             log.append(_attempt(started, connected, error.replace(self._key, "***")[:200]))
-            if not retry or attempt == self.max_attempts:
+            if turned_away and busy < self.busy_retries:  # does not use up an attempt
+                delay = min(self.retry_wait_s * 2 ** busy, _BUSY_WAIT_CAP_S)
+                delay = max(asked_wait, delay * random.uniform(0.5, 1))  # not all at once
+                busy += 1
+                time.sleep(delay)
+                waiting.add(time.monotonic() - started)
+                continue
+            attempt += 1
+            if not retry or attempt >= self.max_attempts:
                 break
             time.sleep(self.retry_wait_s * attempt)
         failure = ModelCallError(error.replace(self._key, "***")[:500], billed)
