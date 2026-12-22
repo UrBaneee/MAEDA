@@ -272,3 +272,19 @@ def test_the_glossary_goes_with_every_intent(tmp_path):
         assert sent["intent"]["glossary_coverage"] == "partial"
     made.glossary = []
     assert made.intent(ARGS, "/x")["glossary_coverage"] == "absent"
+
+
+def test_a_repair_step_and_the_repaired_count_are_shown_as_inferred(tmp_path):
+    def repaired(reply):
+        steps = reply["execution_plan"]["steps"]
+        steps.insert(1, {"step_id": "r1", "mcp_tool": "repair_magnitude", "mutates_dataset": True,
+                         "execution_status": "executed", "skip_reason": None,
+                         "escalated_by": []})
+        reply["constraint_enforcement"]["rule_results"][0].update(rows_flagged=1, rows_repaired=1)
+        return reply
+
+    made, *_ = session(tmp_path, StubCleaner(clean_dataset=[repaired]))
+    out = made.handler(ARGS)
+    assert out.error_code is None, out.content
+    assert "- repair_magnitude: executed" in out.content
+    assert "1 amounts repaired (the new values are inferred from the unit-price rule" in out.content

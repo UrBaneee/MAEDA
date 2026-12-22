@@ -469,7 +469,8 @@ def render(reply: dict, report: dict, before: dict, after: dict, outcome: str) -
             f"{rule['rows_filled']} rows filled with an estimate (quantity x reference unit "
             f"price; estimates, not recorded values), {rule['rows_blank']} rows still blank, "
             f"{rule['rows_flagged']} rows inconsistent with the rule, "
-            f"{rule['rows_repaired']} repaired.")
+            f"{rule['rows_repaired']} amounts repaired (the new values are inferred from the "
+            "unit-price rule, not recorded values).")
     if outcome == "published":
         lines.append("Variables already loaded do not change; use "
                      f"load_version('{after['version_id']}').")
