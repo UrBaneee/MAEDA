@@ -130,6 +130,7 @@ def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
         sampling_params=params, limits=asdict(config.limits), prices=asdict(config.prices),
         sandbox_image_id=config.sandbox_image_id, manifest_sha256=sha256_json(task.manifest),
         code=_code_identity(), glossary=glossary, cleaner_has_w5=False,
+        system_prompt_sha256=sha256_text(prompt.system(config.checks is not None)),
         roles=config.roles or {}, step_branch=config.limits.max_steps,
         **({} if config.checks is None
            else {"guardrail": guard.record(config.checks, config.judge)}))
@@ -228,7 +229,8 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
         messages = prompt.build(
             question=task.question, guidelines=task.guidelines, data_files=data_files,
             primary=primary.name if primary else None, documents=documents,
-            inline_limit_chars=config.inline_doc_max_chars, glossary=task.glossary)
+            inline_limit_chars=config.inline_doc_max_chars, glossary=task.glossary,
+            checked=config.checks is not None)
         run = RunProtocol(
             model=config.model, sampling_params=params,
             tools=[tools.PYTHON, tools.READ_DOCUMENT, *offered],

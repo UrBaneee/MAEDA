@@ -5,7 +5,8 @@ from decimal import Decimal
 
 import pytest
 
-from maeda_v2 import agent, branch, budget, guard, terminal, trace
+from maeda_v2 import agent, branch, budget, guard, prompt, terminal, trace
+from maeda_v2.canon import sha256_text
 from maeda_v2.protocol import ModelCallError, ToolOutcome
 
 from .stub_model import call, serve
@@ -265,6 +266,22 @@ def test_a_judge_error_delivers_the_answer_as_unverified(tmp_path):
     result, rounds = guarded(tmp_path, [SUM, final("30.0", 1)], judge=judge)
     assert result.terminal.state == terminal.SUCCESS and result.answer["answer"] == "30.0"
     assert rounds == ["unverified"]
+
+
+@needs_image
+def test_the_prompt_says_answers_are_checked_only_when_they_are(tmp_path):
+    seen_by = {}
+    for name, checks in (("checked", STRICT), ("unchecked", None)):
+        with serve(SUM, final("30.0", 1)) as (client, seen):
+            result = agent.run_task(task(tmp_path / name), config(checks=checks), client,
+                                    tmp_path / name / "out")
+        system = json.loads(seen[0]["body"])["messages"][0]["content"]
+        header = json.loads((result.directory / "header.json").read_text())
+        assert header["system_prompt_sha256"] == sha256_text(system)
+        seen_by[name] = system
+    added = seen_by["checked"].removeprefix(seen_by["unchecked"])
+    assert added == prompt.CHECKED and "Your answer is checked against this run" in added
+    assert "checked" not in seen_by["unchecked"].split("check your result")[1]
 
 
 def test_settings_are_per_benchmark():
