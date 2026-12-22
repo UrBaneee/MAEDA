@@ -40,6 +40,14 @@ def test_rounding_and_the_allowed_forms(shown, value, transform, expected):
     assert guard.shows({Decimal(shown)}, Decimal(value), transform) is expected
 
 
+def test_the_unicode_minus_is_a_minus():
+    for text in ("\u22123.95%", "-3.95%"):
+        assert guard.numbers(text) == [Decimal("-3.95")]
+    for text in ("\u2212$1,200", "-$1,200", "$-1,200", "fell to \u2212\u20ac1,200"):
+        assert guard.numbers(text) == [Decimal("-1200")], text
+    assert guard.numbers("$5-$10") == [Decimal("5"), Decimal("10")]
+
+
 def run_of(tmp_path, *steps):
     """A trace of python steps given as (code, output, error_code)."""
     made = trace.Trace(tmp_path / "trace")

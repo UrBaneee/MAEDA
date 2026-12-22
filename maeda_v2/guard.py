@@ -60,7 +60,9 @@ def without_dates(text: str) -> str:
 
 def numbers(text: str) -> list[Decimal]:
     """Numbers stated in a sentence or a value: currency and percent signs are
-    ignored, commas are read as thousands separators where they group digits."""
+    ignored, the Unicode minus is a minus, commas are read as thousands separators
+    where they group digits."""
+    text = re.sub(r"(?<![\w.])-[$€£¥](?=\d)", "-", text.replace("\u2212", "-"))  # -$5
     text = re.sub(r"[$€£¥]", " ", without_dates(text))
     found = []
     for match in citations._GROUPED.findall(text):
