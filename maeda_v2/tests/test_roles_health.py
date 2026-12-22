@@ -40,7 +40,7 @@ def test_role_client_uses_its_own_key(tmp_path):
 
 
 V2 = {"status": "ok", "execution_contract_version": "2", "call_protocol_version": "1",
-      "constraint_contract_version": "1", "strict_run_id": True, "rule_fallback_allowed": False,
+      "constraint_contract_version": "2", "strict_run_id": True, "rule_fallback_allowed": False,
       "planner_config_fingerprint": "f",
       "cleaner_build": {"commit": "c", "dirty": False, "code_sha256": "s"}}
 V1 = {"status": "ok", "quality_contract_version": "2"}
@@ -52,6 +52,7 @@ def test_health_of_both_cleaners():
     for key in V2:
         assert health.problems("v2", {k: v for k, v in V2.items() if k != key}), key
     for key, value in (("execution_contract_version", "1"), ("strict_run_id", False),
+                       ("constraint_contract_version", "1"),
                        ("rule_fallback_allowed", True), ("rule_fallback_allowed", 0.5),
                        ("cleaner_build", {"commit": "c"}), ("planner_config_fingerprint", "")):
         assert health.problems("v2", {**V2, key: value}), key

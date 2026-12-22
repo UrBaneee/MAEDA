@@ -1,4 +1,4 @@
-"""Appendix V (frozen), item by item: every name and value MAEDA spells."""
+"""Appendices V.1 and JJ.3 (frozen), item by item: every name and value MAEDA spells."""
 import pytest
 
 from maeda_v2 import registry, versions
@@ -54,7 +54,7 @@ FROZEN = {
     "VERSION_SCHEMA": "1",
     "CLEAN_OUTCOMES": ("published", "no_change", "failed", "unknown"),
     # K1-K3, K8, K11
-    "CONSTRAINT_CONTRACT_VERSION": "1",
+    "CONSTRAINT_CONTRACT_VERSION": "2",
     "CONSTRAINTS_KEY": "constraints",
     "CONSTRAINTS_KEYS": ("constraint_contract_version", "permissions", "unit_price_rules"),
     "PERMISSION_KEYS": ("write_columns", "row_removal", "schema_change"),
@@ -69,9 +69,10 @@ FROZEN = {
     "BLOCKED_KEYS": ("step_id", "mcp_tool", "effect", "reason", "columns"),
     "BLOCKED_EFFECTS": ("step_skipped", "columns_excluded"),
     "BLOCKED_REASONS": ("column_not_writable", "row_removal_not_allowed",
-                        "schema_change_not_allowed"),
+                        "schema_change_not_allowed", "outlier_change_not_allowed",
+                        "numeric_fill_not_allowed"),
     "RULE_RESULT_KEYS": ("rule_id", "status", "rows_checked", "rows_unchecked", "rows_flagged",
-                         "rows_repaired", "flags_path"),
+                         "rows_repaired", "rows_filled", "rows_blank", "flags_path"),
     "RULE_STATUSES": ("checked", "unverifiable"),
 }
 

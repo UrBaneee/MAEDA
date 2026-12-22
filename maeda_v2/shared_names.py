@@ -1,14 +1,15 @@
 """Names MAEDA shares with the Data Cleaner.
 
-FROZEN by handoff V2 2.7 #34. The binding text is appendix V: V.1 (S1-S18, call
-protocol "1") and V.2 (K1-K13, constraint contract "1"). The execution contract
+FROZEN. The binding text is handoff V2 appendix V.1 (S1-S18, call protocol "1",
+2.7 #34) and appendix JJ.3 (K1-K13, constraint contract "2", 2.7 #50 and #52,
+which replaces V.2). The execution contract
 "2" is 2.7 #27 (J.3). This is the only module in `maeda_v2` that may spell these
 names. A change needs a proposal, the affected owners and a new version.
 
 S15 was extended by one health key, `rule_fallback_allowed` (user agreed
 2026-12-21, appendix Y.6 text unchanged).
 
-SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 81b0d1e2...4e4d.
+SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 bfe2c5c2...318a.
 """
 from __future__ import annotations
 
@@ -77,7 +78,7 @@ PLANNING_FAILED_REASONS = (
 )
 
 # K1-K3, K8, K11 column permissions and unit-price rules
-CONSTRAINT_CONTRACT_VERSION = "1"
+CONSTRAINT_CONTRACT_VERSION = "2"
 CONSTRAINTS_KEY = "constraints"
 CONSTRAINTS_KEYS = ("constraint_contract_version", "permissions", "unit_price_rules")
 PERMISSION_KEYS = ("write_columns", "row_removal", "schema_change")
@@ -95,10 +96,11 @@ BLOCKED_KEYS = ("step_id", "mcp_tool", "effect", "reason", "columns")
 BLOCKED_EFFECTS = ("step_skipped", "columns_excluded")
 BLOCKED_REASONS = (
     "column_not_writable", "row_removal_not_allowed", "schema_change_not_allowed",
+    "outlier_change_not_allowed", "numeric_fill_not_allowed",
 )
 RULE_RESULT_KEYS = (
     "rule_id", "status", "rows_checked", "rows_unchecked", "rows_flagged",
-    "rows_repaired", "flags_path",
+    "rows_repaired", "rows_filled", "rows_blank", "flags_path",
 )
 RULE_STATUSES = ("checked", "unverifiable")
 
