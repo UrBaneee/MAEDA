@@ -85,7 +85,8 @@ def shows(shown: set, value: Decimal, transform: str = "none") -> bool:
     when the claim declares them. The sign counts."""
     if value in shown:
         return True
-    step = Decimal(1).scaleb(-_places(value))
+    # half of the last written place, and never finer than a float prints
+    slack = max(Decimal(1).scaleb(-_places(value)) / 2, abs(value) * Decimal("1e-12"))
     factors = [Decimal(1), Decimal(100)]
     if transform in _SCALE:
         factors.append(_SCALE[transform])
@@ -93,7 +94,7 @@ def shows(shown: set, value: Decimal, transform: str = "none") -> bool:
         for factor in factors:
             try:
                 scaled = number * factor
-                if abs(scaled - value) <= step / 2:
+                if abs(scaled - value) <= slack:
                     return True
             except InvalidOperation:
                 continue
@@ -113,6 +114,19 @@ def _sources(directory, messages: list[dict]) -> tuple[set, list, dict]:
     seen = [(n, citations._numbers(step["output"]), citations._numbers(step["code"]))
             for n, step in sorted(steps.items()) if not step["error"]]
     return given, seen, steps
+
+
+def _shown_anyway(directory) -> set:
+    """Numbers of every tool output, also of a call that then failed: not evidence
+    for a claim, but the model did see them."""
+    found: set = set()
+    if (directory / "steps.jsonl").exists():
+        for record in trace_files.steps(directory):
+            for run in record.get("tool_runs") or []:
+                info = run["output"]
+                found |= citations._numbers((directory / info["file"]).read_text(
+                    encoding="utf-8")[:info["shown_chars"]])
+    return found
 
 
 def _typed_in(value: Decimal, transform: str, given: set, seen: list, min_digits: int) -> bool:
@@ -153,9 +167,10 @@ def _doc_key(doc_id: str) -> str:
 def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list[dict]:
     """Findings, each `{kind, detail, fails}`."""
     given, seen, steps = _sources(directory, messages)
-    everything = set(given)
+    everything = set(given)  # all the model was shown, output of a failed call included
     for _, output, _ in seen:
         everything |= output
+    everything |= _shown_anyway(directory)
     findings = []
 
     def found(kind, detail, action):

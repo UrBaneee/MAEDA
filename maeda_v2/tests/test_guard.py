@@ -34,6 +34,7 @@ def test_numbers_leave_dates_out(text, found):
     ("12.3456", "12.36", "none", False), ("0.4213", "42.13", "percent", True),
     ("0.4213", "42", "none", True), ("1234567", "1.23", "million", True),
     ("1234567", "1.23", "none", False), ("-12", "12", "none", False),
+    ("97403.96119999999", "97403.96120000000000", "none", True),  # float noise
 ])
 def test_rounding_and_the_allowed_forms(shown, value, transform, expected):
     assert guard.shows({Decimal(shown)}, Decimal(value), transform) is expected
@@ -77,6 +78,9 @@ def test_what_fails_and_what_does_not(tmp_path):
     assert kinds(made, claims=[claim("999.5", 3)]) == ["literal_in_code"]
     # a number an earlier step computed may be typed into a later one
     assert kinds(made, answer="1234.5678", claims=[claim("1234.5678")]) == []
+    # printed before the call failed: seen by the model, not evidence for a claim
+    partly = run_of(tmp_path / "p", ("print(555); boom", "555\nError", "code_error"))
+    assert kinds(partly, answer="555", supporting_steps=[]) == []
     # words are recorded only, as is a number that only the explanation states
     assert kinds(made, answer="NL", claims=[claim("NL")], explanation="about 4321") == []
 
