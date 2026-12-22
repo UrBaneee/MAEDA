@@ -8,6 +8,9 @@ code finding outranks the judge, and a judge that errors leaves the answer
 `unverified`. No check sees the truth of a question, and none asks whether a
 number is right. `locator` and undeclared transforms are recorded, never failed.
 
+A claim number that the cited step did not show, but an earlier successful tool
+step did, passes and is recorded as `value_in_another_step` with those steps.
+
 A number the code prints after typing it in is caught only when the digits stand
 in the code: one built from a variable or from a sum of typed numbers passes. A
 comma-joined run of digits passes as one number or as a list.
@@ -26,7 +29,7 @@ from .budget import Prices
 from .canon import canonical_json, sha256_text
 from .protocol import ModelCallError
 
-VERSION = "2"
+VERSION = "3"
 ACTIONS = ("fail", "record")
 ANSWER_NUMBERS = ("seen", "claimed", "record")
 
@@ -247,8 +250,8 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list
     everything |= _shown_anyway(directory)
     findings = []
 
-    def found(kind, detail, action):
-        entry = {"kind": kind, "detail": detail, "fails": action == "fail"}
+    def found(kind, detail, action, **more):
+        entry = {"kind": kind, "detail": detail, "fails": action == "fail", **more}
         if entry not in findings:
             findings.append(entry)
 
@@ -286,12 +289,25 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list
                       f"{value!r} is not in the output of step {claim['step']}", "record")
             continue
         for item in items:
-            matched = _read(shown, item, (transform, "none"), item.value in falls)
+            fall = item.value in falls
+            matched = _read(shown, item, (transform, "none"), fall)
             if matched is None:
-                found("value_not_in_output",
-                      f"the value {item.value} is not in the output of step {claim['step']}",
-                      checks.value_not_in_output)
-            elif any(_typed_in(v, t, given, seen, checks.literal_min_digits) for v, t in matched):
+                elsewhere = [(n, m) for n, output, _ in seen if n < claim["step"]
+                             and (m := _read(output, item, (transform, "none"), fall)) is not None]
+                if not elsewhere:
+                    found("value_not_in_output",
+                          f"the value {item.value} is not in the output of step {claim['step']}",
+                          checks.value_not_in_output)
+                    continue
+                at = [n for n, _ in elsewhere]
+                found("value_in_another_step",
+                      f"the value {item.value} is not in the output of step {claim['step']}; "
+                      f"shown by step {', '.join(map(str, at))}", "record",
+                      steps=at, cited=claim["step"])
+                # the first of them is where the number first appeared, so the check
+                # below also asks whether that step's own code typed it in
+                matched = elsewhere[0][1]
+            if any(_typed_in(v, t, given, seen, checks.literal_min_digits) for v, t in matched):
                 found("literal_in_code", f"the value {item.value} is written into the code that "
                       "printed it; compute it from the data", checks.literal_in_code)
 

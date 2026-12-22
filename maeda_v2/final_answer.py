@@ -14,7 +14,10 @@ _STR = {"type": "string"}
 _STEP = {"type": "integer", "minimum": 1}
 _CLAIM = {
     "type": "object", "additionalProperties": False, "required": ["value", "step", "locator"],
-    "properties": {"value": _STR, "step": _STEP, "locator": _STR,
+    "properties": {"value": {**_STR, "description":
+                             "One value, copied as the cited step printed it. No words, ranges "
+                             "or sentences around it; explanations go in `explanation`."},
+                   "step": _STEP, "locator": _STR,
                    "transform": {"type": "string", "enum": list(TRANSFORMS)}},
 }
 PARAMETERS = {

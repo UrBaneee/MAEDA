@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from maeda_v2 import agent, branch, budget, guard, prompt, terminal, trace
+from maeda_v2 import agent, branch, budget, final_answer, guard, prompt, terminal, trace
 from maeda_v2.canon import sha256_text
 from maeda_v2.protocol import ModelCallError, ToolOutcome
 
@@ -92,6 +92,52 @@ def test_what_fails_and_what_does_not(tmp_path):
     assert kinds(partly, answer="555", supporting_steps=[]) == []
     # words are recorded only, as is a number that only the explanation states
     assert kinds(made, answer="NL", claims=[claim("NL")], explanation="about 4321") == []
+
+
+def findings(made, **fields):
+    args = {"answer": "x", "explanation": "", "supporting_steps": [1], **fields}
+    return guard.check(made.directory, made.messages, args, STRICT)
+
+
+def test_a_claim_number_an_earlier_step_showed_passes_and_is_recorded(tmp_path):
+    made = run_of(tmp_path, ("df.count()", "rows 1277\n", None),
+                  ("boom", "4444\nError", "code_error"),
+                  ("df.head()", "rows again 1277\n", None),
+                  ("df.total()", "total 55.25\n", None),
+                  ("df.other()", "8888\n", None))
+    words = claim("1277 transactions", 4)
+    [found] = findings(made, claims=[words])
+    assert (found["kind"], found["fails"], found["steps"], found["cited"]) == (
+        "value_in_another_step", False, [1, 3], 4)
+    assert kinds(made, claims=[words]) == []
+    # still refused: shown nowhere, only by a later step, only by a failed one
+    assert kinds(made, claims=[claim("777", 4)]) == ["value_not_in_output"]
+    assert kinds(made, claims=[claim("8888", 4)]) == ["value_not_in_output"]
+    assert kinds(made, claims=[claim("4444", 4)]) == ["value_not_in_output"]
+    # a cited step that failed or is no tool step is not looked around
+    assert kinds(made, claims=[claim("1277", 2)]) == ["bad_step"]
+    assert kinds(made, claims=[claim("1277", 9)]) == ["bad_step"]
+    # one number of the value found elsewhere, another nowhere
+    assert kinds(made, claims=[claim("1277 of 9999", 4)]) == ["value_not_in_output"]
+
+
+def test_a_number_found_in_an_earlier_step_that_typed_it_is_refused(tmp_path):
+    made = run_of(tmp_path, ("print(999.5)", "999.5\n", None),
+                  ("df.total()", "total 1\n", None))
+    assert kinds(made, claims=[claim("999.5", 2)]) == ["literal_in_code"]
+    later = run_of(tmp_path / "l", ("df.mean()", "999.5\n", None),
+                   ("x = 999.5; print(x)", "999.5\n", None), ("df.total()", "1\n", None))
+    assert kinds(later, claims=[claim("999.5", 3)]) == []  # computed first, typed later
+
+
+def test_the_final_answer_tool_says_what_a_value_is():
+    value = final_answer.TOOL_SCHEMA["function"]["parameters"]["properties"]["claims"][
+        "items"]["properties"]["value"]
+    assert value["type"] == "string" and "as the cited step printed it" in value["description"]
+    # said, not enforced: a worded value still has a valid form
+    assert final_answer.validate({"answer": "1", "explanation": "", "supporting_steps": [],
+                                  "claims": [{"value": "about 3 rows", "step": 1,
+                                              "locator": "x"}]}) == []
 
 
 def test_the_actions_are_settings(tmp_path):
