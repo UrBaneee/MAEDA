@@ -309,8 +309,12 @@ class CleaningSession:
 
     def _artifact(self, reply: dict, run_id: str) -> Path:
         path = Path(reply["cleaned_path"]).resolve()
-        if not path.is_relative_to(self.artifact_root / run_id) or path.suffix != ".csv" \
-                or not path.is_file():
+        # When no step changed anything the Cleaner names its input.
+        sent = (self.store.versions_dir /
+                f"{self.store.current['version_id']}.csv").resolve()
+        unchanged = path == sent and reply["semantic_no_change"] is True
+        if not unchanged and (not path.is_relative_to(self.artifact_root / run_id)
+                              or path.suffix != ".csv" or not path.is_file()):
             raise self._violation("cleaned_path is not a CSV of this call")
         if sha256_file(path) != reply["output_sha256"]:
             raise self._violation("output_sha256 does not match the file")

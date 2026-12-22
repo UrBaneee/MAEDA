@@ -122,7 +122,9 @@ class StubCleaner:
             "semantic_no_change": not removed,
             "row_map": {"path": str(row_map), "sha256": sha(row_map), "kind": "rows_removed"},
             "llm_usage": dict(USAGE), "execution_contract_version": "2",
-            "cleaned_path": str(out), "input_sha256": sha(source), "output_sha256": sha(out),
+            # the real server names its input when nothing changed
+            "cleaned_path": str(out if removed else source), "input_sha256": sha(source),
+            "output_sha256": sha(out if removed else source),
             "needs_review": False,
             "execution_plan": {"planner_mode_used": arguments["planner_mode"], "steps": steps},
             "scope_fingerprint": self._fingerprint(arguments),
