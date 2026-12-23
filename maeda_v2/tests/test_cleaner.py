@@ -285,7 +285,9 @@ def test_a_repair_step_and_the_repaired_count_are_shown_as_inferred(tmp_path):
         steps = reply["execution_plan"]["steps"]
         steps.insert(1, {"step_id": "r1", "mcp_tool": "repair_magnitude", "mutates_dataset": True,
                          "execution_status": "executed", "skip_reason": None,
-                         "escalated_by": []})
+                         "escalated_by": [],
+                         # K11: keys only a step code added or changed carries
+                         "added_by": "code", "skip_columns_ignored_by_code": ["revenue"]})
         reply["constraint_enforcement"]["rule_results"][0].update(rows_flagged=1, rows_repaired=1)
         return reply
 

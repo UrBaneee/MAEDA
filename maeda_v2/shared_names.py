@@ -11,8 +11,9 @@ the affected owners and a new version.
 S15 was extended by one health key, `rule_fallback_allowed` (user agreed
 2026-12-21, appendix Y.6 text unchanged).
 
-SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 ff68c3dc...f5c2 (2.7 #79,
-appendix OO.1).
+SHA-256 of the frozen lines: S1-S18 ef2b7090...6264, K1-K13 91757594...2721 (2.7 #89,
+appendix PP.1: code adds the repair a model's plan lacks and marks that step `added_by`; same
+versions).
 """
 from __future__ import annotations
 
