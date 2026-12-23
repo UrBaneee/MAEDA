@@ -18,7 +18,7 @@ from . import (citations, cleaner, final_answer, guard, health, prompt, run_head
 from .budget import Budget, Limits, Prices
 from .canon import canonical_json, sha256_file, sha256_json, sha256_text
 from .protocol import RunProtocol
-from .registry import TASK_DOC, ManifestError, materialize
+from .registry import CLEANED_VERSION, TASK_DATA, TASK_DOC, ManifestError, materialize
 from .sandbox.runner import FORMAL_IMAGE_ID, Sandbox, SandboxConfig, SandboxUnavailable
 from .trace import Trace
 from .transport import ToolCallError, TransportError
@@ -167,7 +167,7 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     trace = Trace(directory / "trace")
     try:
         result = _run(task, config, params, client, directory, run_uid, trace,
-                      Path(inputs_root or directory / "inputs"))
+                      Path(inputs_root or directory / "inputs"), checked)
     except (SandboxUnavailable, ManifestError, CleanerUnhealthy) as exc:
         # before the first model call
         state = terminal.resolve(environment={
@@ -187,13 +187,19 @@ def run_task(task: Task, config: RunConfig, client, out_root, inputs_root=None) 
     return result
 
 
-def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -> RunResult:
+def _run(task, config, params, client, directory, run_uid, trace, inputs_root,
+         checked) -> RunResult:
     bundle = materialize(task.manifest, task.source_root, inputs_root, run_uid, task.transforms)
     primary = bundle.primary
     store = None
     if primary is not None and primary.suffix == ".csv":
         store = VersionStore(bundle.versions_dir, directory / "versions.jsonl", bundle.registry)
         store.init(primary)
+    if checked is not None:  # the same guard serves the branches of this run
+        checked.data_files = lambda: {
+            x for r in bundle.registry.listing() if r["kind"] in (TASK_DATA, CLEANED_VERSION)
+            for x in (r["name"], r["resource_id"])
+        } | {v["version_id"] for v in (store.versions if store else [])}
     budget = Budget(config.limits, config.prices)
     offered, handlers = [], {}
     if config.cleaner_mode != "force_off" and store is None:
@@ -239,7 +245,7 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root) -
                           bundle.registry, config.doc_output_limit_chars), **handlers},
             budget=budget, trace=trace,
             guardrail=None if config.checks is None
-            else _guard(task, config).bound(trace, budget),
+            else checked.bound(trace, budget),
             initial_messages=messages, output_limit_chars=config.output_limit_chars,
             first_tool=cleaner.TOOL_NAME if config.cleaner_mode == "force_on" else
             retrieval.SEARCH if config.retrieval_mode == "force_on" else None)

@@ -342,3 +342,37 @@ def test_settings_are_per_benchmark():
     assert guard.from_settings(None, "dabstep", {}, None) == {}
     with pytest.raises(ValueError):
         guard.from_settings(entry, "h1", {}, None)
+
+
+@pytest.mark.parametrize("cited,failed", [
+    (["sales.csv"], []), (["res_data"], []), (["v0"], []), (["v0.csv"], []),
+    (["sales.csv", "doc-1"], []),  # beside a document that was read
+    (["sales.csv", "doc-2"], ["doc-2"]),  # beside one that was not
+    (["other.csv"], ["other.csv"]), (["v1"], ["v1"]), (["/data/sales.csv"], ["/data/sales.csv"]),
+    (["sales.md"], ["sales.md"]), (["sales.csv#1"], ["sales.csv#1"]),  # not the file's name
+])
+def test_a_data_file_cited_as_a_document_is_only_recorded(tmp_path, cited, failed):
+    made = run_of(tmp_path, ("print(1)", "1\n", None))
+    _, info = made.model_view("step_02", "text of doc-1", 1000)
+    made.add_step({"step": 2, "tool_calls": [call("read_document", {"resource_id": "doc-1"})],
+                   "tool_runs": [{"call_index": 0, "tool": "read_document", "output": info,
+                                  "tool_record": {"resource_id": "doc-1"}, "error_code": None}]})
+    names = {"sales.csv", "res_data", "v0", "v0.csv"}
+    found = guard.check(made.directory, made.messages, {
+        "answer": "x", "explanation": "", "supporting_steps": [1], "cited_doc_ids": cited},
+        STRICT, names)
+    assert [f["detail"].split("'")[1] for f in found if f["kind"] == "unseen_doc"] == failed
+    assert all(f["fails"] == (f["kind"] == "unseen_doc") for f in found)
+    assert sum(f["kind"] == "data_file_cited" for f in found) == len(set(cited) & names)
+
+
+@needs_image
+def test_a_run_knows_its_data_files(tmp_path):
+    work = task(tmp_path)
+    args = {"answer": "x", "explanation": "", "supporting_steps": [1],
+            "cited_doc_ids": [work.manifest["primary"], "v0"]}
+    with serve(call("python", {"code": "print('x')"}), call("final_answer", args)) as (client, _):
+        result = agent.run_task(work, config(checks=STRICT), client, tmp_path / "runs")
+    kept = json.loads(next((result.directory / "trace").glob("guardrail_step_*.json")).read_text())
+    assert kept["status"] == "pass" and kept["version"] == guard.VERSION == "4"
+    assert [f["kind"] for f in kept["findings"]] == ["data_file_cited"] * 2

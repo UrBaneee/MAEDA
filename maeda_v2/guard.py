@@ -29,7 +29,7 @@ from .budget import Prices
 from .canon import canonical_json, sha256_text
 from .protocol import ModelCallError
 
-VERSION = "3"
+VERSION = "4"
 ACTIONS = ("fail", "record")
 ANSWER_NUMBERS = ("seen", "claimed", "record")
 
@@ -241,8 +241,11 @@ def _doc_key(doc_id: str) -> str:
     return doc_id.split("#", 1)[0].strip()
 
 
-def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list[dict]:
-    """Findings, each `{kind, detail, fails}`."""
+def check(directory, messages: list[dict], answer: dict, checks: Checks,
+          data_files=frozenset()) -> list[dict]:
+    """Findings, each `{kind, detail, fails}`. `data_files` are the names, resource
+    ids and version ids of the run's data: naming one as a cited document is
+    recorded, not failed (2.7 #96)."""
     given, seen, steps = _sources(directory, messages)
     everything = set(given)  # all the model was shown, output of a failed call included
     for _, output, _ in seen:
@@ -334,7 +337,12 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks) -> list
     if cited:
         known = _documents(directory)
         for doc_id in cited:
-            if _doc_key(doc_id) not in known:
+            if _doc_key(doc_id) in known:
+                continue
+            if doc_id.strip() in data_files:
+                found("data_file_cited", f"{doc_id!r} is a data file of this run, "
+                      "not a document", "record")
+            else:
                 found("unseen_doc", f"the document {doc_id!r} was never retrieved or read",
                       checks.unseen_doc)
     return findings
@@ -436,10 +444,12 @@ class Guard:
     checks: Checks
     question: str
     judge: Judge | None = None
+    data_files: object = frozenset  # called at each answer: versions are added as a run goes
 
     def bound(self, trace, budget):
         def guardrail(answer: dict) -> tuple[str, list[str]]:
-            findings = check(trace.directory, trace.messages, answer, self.checks)
+            findings = check(trace.directory, trace.messages, answer, self.checks,
+                             self.data_files())
             failures = [f["detail"] for f in findings if f["fails"]]
             judged, reasons = None, []
             if not failures and self.judge is not None:
