@@ -374,7 +374,7 @@ def test_a_run_knows_its_data_files(tmp_path):
     with serve(call("python", {"code": "print('x')"}), call("final_answer", args)) as (client, _):
         result = agent.run_task(work, config(checks=STRICT), client, tmp_path / "runs")
     kept = json.loads(next((result.directory / "trace").glob("guardrail_step_*.json")).read_text())
-    assert kept["status"] == "pass" and kept["version"] == guard.VERSION == "5"
+    assert kept["status"] == "pass" and kept["version"] == guard.VERSION == "6"
     assert [f["kind"] for f in kept["findings"]] == ["data_file_cited"] * 2
 
 
@@ -438,3 +438,36 @@ def test_documents_shown_in_full_are_known_to_the_guard_and_the_branch(tmp_path,
         assert (directory / "trace/given_documents.json").exists() is shown
     assert (result.answer is not None) is shown
     assert (forked["answer"] is not None) is shown
+
+
+MANUAL_LIKE = ("7.3 Fees\nThe rate is 7.7%-8.3% for volumes of 100k-1m, at 3-5 days.\n"
+               "Call 555 for merchant 8062. A refund is -0.5 EUR.\n")
+
+
+@pytest.mark.parametrize("value,passes", [
+    ("7.3", True), ("7.7", True), ("8.3", True), ("8062", True), ("555", True), ("-0.5", True),
+    ("5", True), ("100", True),
+    ("730", False), ("770", False), ("-8.3", False), ("-5", False), ("0.5", False),
+    ("7", False), ("8000", False), ("5 million", False),
+])
+def test_a_number_of_a_given_document_counts_only_as_written(tmp_path, value, passes):
+    """2.7 #108: as a claim and as the answer."""
+    made = given(run_of(tmp_path, ("x", "ok\n", None)), ("manual.md", MANUAL_LIKE))
+    failed = kinds(made, claims=[claim(value)], answer=value)
+    assert failed == ([] if passes else ["answer_number_never_seen", "value_not_in_output"])
+
+
+def test_typed_numbers_declared_scales_and_tool_outputs(tmp_path):
+    documents = ("manual.md", MANUAL_LIKE)
+    for number, expected in (("555", []), ("556", ["literal_in_code"])):
+        made = given(run_of(tmp_path / number, (f"print({number})", f"{number}\n", None)), documents)
+        assert kinds(made, claims=[claim(number)], answer=number) == expected
+    made = given(run_of(tmp_path / "scale", ("x", "ok\n", None)), documents)
+    assert kinds(made, claims=[claim("8062", transform="thousand")]) == ["value_not_in_output"]
+    # a tool output keeps its rules: rounding and the percent form
+    made = given(run_of(tmp_path / "out", ("x", "rate 0.07299\n", None)), documents)
+    assert kinds(made, claims=[claim("7.30")], answer="7.30") == []
+    # and the rest is as strict as before
+    made = given(run_of(tmp_path / "bad", ("boom", "E 7.3\n", "code_error")), documents)
+    assert kinds(made, claims=[claim("7.3")], cited_doc_ids=["fees.md"]) == [
+        "bad_step", "bad_step", "unseen_doc"]

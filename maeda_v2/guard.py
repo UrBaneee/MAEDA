@@ -13,7 +13,11 @@ step did, passes and is recorded as `value_in_another_step` with those steps.
 
 A document whose whole text was in the first message counts as read: citing it, by
 resource id or file name, is not a finding, and a claim number that no step showed
-but its text holds passes, recorded as `value_in_given_document` (2.7 #106).
+but its text holds passes, recorded as `value_in_given_document` (2.7 #106). A
+number of such a text supports only the signed value written there, with no
+rounding, percent form or declared scale, and the hyphen of a range is not a minus
+sign (2.7 #108). Everything else, a document read by a tool included, keeps the
+rules above.
 
 A number the code prints after typing it in is caught only when the digits stand
 in the code: one built from a variable or from a sum of typed numbers passes. A
@@ -33,7 +37,7 @@ from .budget import Prices
 from .canon import canonical_json, sha256_text
 from .protocol import ModelCallError
 
-VERSION = "5"
+VERSION = "6"
 ACTIONS = ("fail", "record")
 ANSWER_NUMBERS = ("seen", "claimed", "record")
 
@@ -184,13 +188,45 @@ def _read(shown: set, item: Stated, transforms: tuple, fall: bool = False) -> li
 
 # ---- the checks ------------------------------------------------------------------
 
-def _sources(directory, messages: list[dict]) -> tuple[set, list, dict]:
+# `7.7%-8.3%`, `3-5`, `100k-1m`, `$5-$10`: what stands before the hyphen ends a number
+_RANGE_HYPHEN = re.compile(r"(?<=[\w%)\]$€£¥])-(?=[$€£¥]?\d)")
+
+
+def _written(documents: list[dict]) -> tuple[set, set]:
+    """The numbers of the documents given at the start, as written: `(numbers,
+    {(number, scale word)})`."""
+    numbers_, scaled = set(), set()
+    for document in documents:
+        text = _RANGE_HYPHEN.sub(" ", document["text"].replace("\u2212", "-"))
+        numbers_ |= citations._numbers(text)
+        for item in stated(text):
+            if item.scale != "none":
+                scaled.add((item.value, item.scale))
+    return numbers_, scaled
+
+
+def _holds(written: tuple, value: Decimal, scale: str) -> bool:
+    numbers_, scaled = written
+    return value in numbers_ if scale == "none" else (value, scale) in scaled
+
+
+def _in_documents(written: tuple, item: Stated) -> bool:
+    """Is one reading of `item` written, value and sign and scale word, in full?"""
+    return any(all(_holds(written, value, item.scale) for value in reading)
+               for reading in item.readings)
+
+
+def _sources(directory, messages: list[dict], documents: list = ()) -> tuple[set, list, dict]:
     """Numbers the model was given at the start, those of each tool step in order,
-    and the steps."""
+    and the steps. The text of the `documents` given in full is left out of the
+    first: its numbers have their own, stricter rule (`_written`)."""
     given: set = set()
     for message in messages:
         if message.get("role") in ("system", "user"):
-            given |= citations._numbers(str(message.get("content") or ""))
+            content = str(message.get("content") or "")
+            for document in documents:
+                content = content.replace(document["text"], " ")
+            given |= citations._numbers(content)
     steps = citations._tool_steps(directory) if (directory / "steps.jsonl").exists() else {}
     seen = [(n, citations._numbers(step["output"]), citations._numbers(step["code"]))
             for n, step in sorted(steps.items()) if not step["error"]]
@@ -210,10 +246,14 @@ def _shown_anyway(directory) -> set:
     return found
 
 
-def _typed_in(value: Decimal, transform: str, given: set, seen: list, min_digits: int) -> bool:
+def _typed_in(value: Decimal, transform: str, given: set, seen: list, min_digits: int,
+              written: tuple = (frozenset(), frozenset())) -> bool:
     """The first place the number appears is the output of a step whose own code
-    contains it, and it was not given at the start."""
-    if _digits(value) < min_digits or shows(given, value, transform):
+    contains it, and it was not given at the start: by the rules for what was
+    given, or as written in a document given in full."""
+    scale = transform if transform in _SCALE else "none"
+    if _digits(value) < min_digits or shows(given, value, transform) \
+            or _holds(written, value, scale):
         return False
     for _, output, code in seen:
         if shows(output, value, transform):
@@ -256,8 +296,9 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
     """Findings, each `{kind, detail, fails}`. `data_files` are the names, resource
     ids and version ids of the run's data: naming one as a cited document is
     recorded, not failed (2.7 #96)."""
-    given, seen, steps = _sources(directory, messages)
     documents = _given_documents(directory)
+    given, seen, steps = _sources(directory, messages, documents)
+    written = _written(documents)
     everything = set(given)  # all the model was shown, output of a failed call included
     for _, output, _ in seen:
         everything |= output
@@ -309,8 +350,8 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
                 elsewhere = [(n, m) for n, output, _ in seen if n < claim["step"]
                              and (m := _read(output, item, (transform, "none"), fall)) is not None]
                 if not elsewhere:
-                    named = [d["name"] for d in documents if _read(
-                        citations._numbers(d["text"]), item, (transform, "none"), fall) is not None]
+                    named = [] if transform in _SCALE else [
+                        d["name"] for d in documents if _in_documents(_written([d]), item)]
                     if named:
                         found("value_in_given_document",
                               f"the value {item.value} is not in the output of step "
@@ -329,7 +370,8 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
                 # the first of them is where the number first appeared, so the check
                 # below also asks whether that step's own code typed it in
                 matched = elsewhere[0][1]
-            if any(_typed_in(v, t, given, seen, checks.literal_min_digits) for v, t in matched):
+            if any(_typed_in(v, t, given, seen, checks.literal_min_digits, written)
+                   for v, t in matched):
                 found("literal_in_code", f"the value {item.value} is written into the code that "
                       "printed it; compute it from the data", checks.literal_in_code)
 
@@ -339,15 +381,20 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
             found("answer_number_without_claim",
                   f"the number {item.value} in the answer has no claim", "fail")
         matched = _read(everything, item, (scales.get(item.value, "none"), "none"))
-        if matched is None:
+        if matched is None and scales.get(item.value) not in _SCALE \
+                and _in_documents(written, item):
+            pass  # as written in a document given in full
+        elif matched is None:
             found("answer_number_never_seen",
                   f"the number {item.value} in the answer appears in no tool output",
                   "record" if checks.answer_numbers == "record" else "fail")
-        elif any(_typed_in(v, t, given, seen, checks.literal_min_digits) for v, t in matched):
+        elif any(_typed_in(v, t, given, seen, checks.literal_min_digits, written)
+                 for v, t in matched):
             found("literal_in_code", f"the value {item.value} is written into the code that "
                   "printed it; compute it from the data", checks.literal_in_code)
     for item in explained:
         if not any(all(v in claimed for v in r) for r in item.readings) \
+                and not _in_documents(written, item) \
                 and _read(everything, item, (scales.get(item.value, "none"), "none")) is None:
             found("explanation_number_never_seen",
                   f"the number {item.value} in the explanation appears in no tool output", "record")
