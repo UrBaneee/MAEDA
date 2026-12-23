@@ -234,6 +234,9 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root,
                 data_files.append({"name": path.name, "bytes": path.stat().st_size})
         documents = [{**item, "text": bundle.registry.read_document(item["resource_id"])}
                      for item in bundle.registry.listing() if item["kind"] == TASK_DOC]
+        given = prompt.inline_documents(documents, config.inline_doc_max_chars)
+        if given:  # the guard counts these as read (2.7 #106)
+            trace.write_json("given_documents.json", given)
         messages = prompt.build(
             question=task.question, guidelines=task.guidelines, data_files=data_files,
             primary=primary.name if primary else None, documents=documents,

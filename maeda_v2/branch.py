@@ -79,6 +79,8 @@ def _forced_step(header, main_trace, records, directory, client, at, guardrail):
     params = {k: v for k, v in prior[0]["request_without_messages"].items()
               if k not in _RESERVED}
     trace = Trace(directory)
+    if (main_trace / "given_documents.json").exists():  # what its guard counts as read
+        shutil.copyfile(main_trace / "given_documents.json", directory / "given_documents.json")
     for record in prior:  # so that any step of the branch can be rebuilt
         trace.add_step(record)
         for ran in record.get("tool_runs") or []:

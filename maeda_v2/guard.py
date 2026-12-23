@@ -11,6 +11,10 @@ number is right. `locator` and undeclared transforms are recorded, never failed.
 A claim number that the cited step did not show, but an earlier successful tool
 step did, passes and is recorded as `value_in_another_step` with those steps.
 
+A document whose whole text was in the first message counts as read: citing it, by
+resource id or file name, is not a finding, and a claim number that no step showed
+but its text holds passes, recorded as `value_in_given_document` (2.7 #106).
+
 A number the code prints after typing it in is caught only when the digits stand
 in the code: one built from a variable or from a sum of typed numbers passes. A
 comma-joined run of digits passes as one number or as a list.
@@ -29,7 +33,7 @@ from .budget import Prices
 from .canon import canonical_json, sha256_text
 from .protocol import ModelCallError
 
-VERSION = "4"
+VERSION = "5"
 ACTIONS = ("fail", "record")
 ANSWER_NUMBERS = ("seen", "claimed", "record")
 
@@ -237,6 +241,12 @@ def _documents(directory) -> dict[str, list[str]]:
     return found
 
 
+def _given_documents(directory) -> list[dict]:
+    """`{resource_id, name, text}` of the documents shown in full at the start."""
+    path = directory / "given_documents.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
 def _doc_key(doc_id: str) -> str:
     return doc_id.split("#", 1)[0].strip()
 
@@ -247,6 +257,7 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
     ids and version ids of the run's data: naming one as a cited document is
     recorded, not failed (2.7 #96)."""
     given, seen, steps = _sources(directory, messages)
+    documents = _given_documents(directory)
     everything = set(given)  # all the model was shown, output of a failed call included
     for _, output, _ in seen:
         everything |= output
@@ -298,6 +309,14 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
                 elsewhere = [(n, m) for n, output, _ in seen if n < claim["step"]
                              and (m := _read(output, item, (transform, "none"), fall)) is not None]
                 if not elsewhere:
+                    named = [d["name"] for d in documents if _read(
+                        citations._numbers(d["text"]), item, (transform, "none"), fall) is not None]
+                    if named:
+                        found("value_in_given_document",
+                              f"the value {item.value} is not in the output of step "
+                              f"{claim['step']}; it is in {', '.join(named)}, shown at the start",
+                              "record", documents=named, cited=claim["step"])
+                        continue
                     found("value_not_in_output",
                           f"the value {item.value} is not in the output of step {claim['step']}",
                           checks.value_not_in_output)
@@ -335,7 +354,8 @@ def check(directory, messages: list[dict], answer: dict, checks: Checks,
 
     cited = answer.get("cited_doc_ids") or []
     if cited:
-        known = _documents(directory)
+        known = set(_documents(directory))
+        known |= {key for d in documents for key in (d["resource_id"], d["name"])}
         for doc_id in cited:
             if _doc_key(doc_id) in known:
                 continue
@@ -389,6 +409,8 @@ class Judge:
                         *(c["step"] for c in answer.get("claims") or [])})
         outputs = "\n\n".join(f"[step {n}]\n{steps[n]['output']}" for n in cited if n in steps)
         known = _documents(directory)
+        for d in _given_documents(directory):
+            known[d["resource_id"]] = known[d["name"]] = [d["text"]]
         passages = "\n\n".join(
             f"[{doc_id}]\n" + "\n".join(dict.fromkeys(known.get(_doc_key(doc_id), [])))
             for doc_id in answer.get("cited_doc_ids") or [])

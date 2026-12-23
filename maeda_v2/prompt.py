@@ -24,6 +24,11 @@ def system(checked: bool) -> str:
     return SYSTEM + CHECKED if checked else SYSTEM
 
 
+def inline_documents(documents: list[dict], inline_limit_chars: int) -> list[dict]:
+    """The documents whose whole text is part of the first message."""
+    return [d for d in documents if len(d["text"]) <= inline_limit_chars]
+
+
 def build(*, question: str, guidelines: str, data_files: list[dict], primary: str | None,
           documents: list[dict], inline_limit_chars: int, glossary: str | None,
           checked: bool = False) -> list[dict]:
@@ -39,7 +44,7 @@ def build(*, question: str, guidelines: str, data_files: list[dict], primary: st
         parts.append(f"- {item['name']}: {detail}")
     if primary:
         parts.append(f"Data version v0 is the primary table, {primary}.")
-    inline = [d for d in documents if len(d["text"]) <= inline_limit_chars]
+    inline = inline_documents(documents, inline_limit_chars)
     for document in inline:
         parts.append(f"<document name=\"{document['name']}\">\n{document['text']}\n</document>")
     parts.append(f"Sales glossary:\n{glossary}" if glossary else NO_GLOSSARY)

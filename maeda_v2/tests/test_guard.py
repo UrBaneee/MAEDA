@@ -374,5 +374,67 @@ def test_a_run_knows_its_data_files(tmp_path):
     with serve(call("python", {"code": "print('x')"}), call("final_answer", args)) as (client, _):
         result = agent.run_task(work, config(checks=STRICT), client, tmp_path / "runs")
     kept = json.loads(next((result.directory / "trace").glob("guardrail_step_*.json")).read_text())
-    assert kept["status"] == "pass" and kept["version"] == guard.VERSION == "4"
+    assert kept["status"] == "pass" and kept["version"] == guard.VERSION == "5"
     assert [f["kind"] for f in kept["findings"]] == ["data_file_cited"] * 2
+
+
+def given(made, *documents):
+    """As a run has it: the text in the first message and named beside the trace."""
+    made.add_message({"role": "user", "content": "\n".join(text for _, text in documents)})
+    made.write_json("given_documents.json", [
+        {"resource_id": f"res_{n}", "name": name, "text": text}
+        for n, (name, text) in enumerate(documents)])
+    return made
+
+
+def test_a_document_shown_at_the_start_counts_as_read(tmp_path):
+    """2.7 #106."""
+    made = given(run_of(tmp_path, ("x", "total 8\n", None), ("boom", "ZeroDivisionError 77\n",
+                                                            "code_error")),
+                 ("manual.md", "The fee is 0.35 EUR, at most 4171 per year."))
+    for doc in ("res_0", "manual.md", "manual.md#fees"):
+        assert kinds(made, cited_doc_ids=[doc]) == []
+    assert kinds(made, cited_doc_ids=["payments-readme.md", "res_1"]) == ["unseen_doc"] * 2
+    found = findings(made, claims=[claim("4171")], answer="4171")
+    assert [(f["kind"], f["fails"], f["documents"]) for f in found
+            if f["kind"] == "value_in_given_document"] == [
+                ("value_in_given_document", False, ["manual.md"])]
+    assert not [f for f in found if f["fails"]]
+    assert kinds(made, claims=[claim("4172")]) == ["value_not_in_output"]
+    # a step that did not run or errored is still refused, whatever the manual says
+    for step in (2, 9):
+        assert kinds(made, claims=[claim("4171", step)]) == ["bad_step"]
+    # only the documents: the question's own 2023 is no source for a claim
+    assert kinds(made, claims=[claim("2023")]) == ["value_not_in_output"]
+    # the judge gets the text of a cited one
+    judge = guard.Judge(None, "m", {}, 10, budget.Prices(1, 1, 1))
+    answer_ = {"answer": "x", "explanation": "", "supporting_steps": [1],
+               "cited_doc_ids": ["manual.md"]}
+    assert "at most 4171" in judge.request("q", answer_, made.directory)["messages"][1]["content"]
+
+
+def test_without_documents_at_the_start_nothing_changes(tmp_path):
+    made = run_of(tmp_path, ("x", "total 8\n", None))
+    assert kinds(made, cited_doc_ids=["manual.md"]) == ["unseen_doc"]
+    assert kinds(made, claims=[claim("4171")]) == ["value_not_in_output"]
+
+
+@needs_image
+@pytest.mark.parametrize("limit", [0, 1000])
+def test_documents_shown_in_full_are_known_to_the_guard_and_the_branch(tmp_path, limit):
+    """Through the loop and the 10-step branch; with the limit at 0 the first
+    message, the trace and the verdict are as they were."""
+    cited = final("30.0", 1, cited_doc_ids=["manual.md"])
+    code = call("python", {"code": "print(load_version('v0').amount.sum())"})
+    with serve(*[code] * 11, cited, final("30.0", 1, cited_doc_ids=["manual.md"])) as (client, seen):
+        config_ = config(checks=STRICT, inline_doc_max_chars=limit)
+        result = agent.run_task(task(tmp_path), config_, client, tmp_path / "out")
+        forked = branch.fork(result.directory, result.directory / "branch10", client,
+                             guardrail=guard.Guard(STRICT, "q"))
+    first = json.loads(seen[0]["body"])["messages"][1]["content"]
+    shown = limit > 0
+    assert ("shown in full above" in first) is shown and ('<document name="manual.md">' in first) is shown
+    for directory in (result.directory, result.directory / "branch10"):
+        assert (directory / "trace/given_documents.json").exists() is shown
+    assert (result.answer is not None) is shown
+    assert (forked["answer"] is not None) is shown
