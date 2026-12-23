@@ -40,6 +40,7 @@ class Task:
     arm: str = "v2"
     trial: int = 1
     transforms: dict | None = None  # named by the manifest, see registry.materialize
+    empty_answer_ok: bool = False  # the task asks for "" in some case (2.7 #103)
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,7 @@ def _header(task: Task, config: RunConfig, run_uid: str, params: dict) -> dict:
         code=_code_identity(), glossary=glossary, cleaner_has_w5=False,
         system_prompt_sha256=sha256_text(prompt.system(config.checks is not None)),
         roles=config.roles or {}, step_branch=config.limits.max_steps,
+        **({"empty_answer_ok": True} if task.empty_answer_ok else {}),
         **({} if config.checks is None
            else {"guardrail": guard.record(config.checks, config.judge)}))
 
@@ -247,6 +249,7 @@ def _run(task, config, params, client, directory, run_uid, trace, inputs_root,
             guardrail=None if config.checks is None
             else checked.bound(trace, budget),
             initial_messages=messages, output_limit_chars=config.output_limit_chars,
+            empty_answer_ok=task.empty_answer_ok,
             first_tool=cleaner.TOOL_NAME if config.cleaner_mode == "force_on" else
             retrieval.SEARCH if config.retrieval_mode == "force_on" else None)
         while run.terminal is None:

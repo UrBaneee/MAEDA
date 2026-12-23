@@ -85,7 +85,8 @@ def _forced_step(header, main_trace, records, directory, client, at, guardrail):
             shutil.copyfile(main_trace / ran["output"]["file"], directory / ran["output"]["file"])
     run = RunProtocol(model=header["model"], sampling_params=params, tools=[], handlers={},
                       budget=budget, trace=trace, initial_messages=messages,
-                      output_limit_chars=1)
+                      output_limit_chars=1,
+                      empty_answer_ok=header.get("empty_answer_ok", False))
     run.guardrail_rounds = [r["guardrail"] for r in prior if "guardrail" in r]
     if run.guardrail_rounds:
         run.guardrail_status = run.guardrail_rounds[-1]["status"]

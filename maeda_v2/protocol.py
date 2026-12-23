@@ -59,7 +59,8 @@ class RunProtocol:
                  trace: Trace, initial_messages: list[dict], output_limit_chars: int,
                  guardrail: Callable[[dict], tuple[str, list[str]]] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 first_tool: str | None = None):
+                 first_tool: str | None = None, empty_answer_ok: bool = False):
+        self.empty_answer_ok = empty_answer_ok
         self.model, self.params = model, dict(sampling_params)
         reserved = {"model", "messages", "tools", "tool_choice", "parallel_tool_calls"}
         if reserved & set(self.params):
@@ -231,7 +232,7 @@ class RunProtocol:
             finals.append(call)
             try:
                 args = json.loads(call["function"].get("arguments") or "")
-                if isinstance(args, dict) and not final_answer.validate(args):
+                if isinstance(args, dict) and not final_answer.validate(args, empty_ok=self.empty_answer_ok):
                     valid.append((call, args))
             except ValueError:
                 pass
@@ -329,7 +330,7 @@ class RunProtocol:
         if self.budget.over_hard_limit():
             self._reply(call, "Not accepted: the budget is used up.")
             return {"limit": terminal.TOKEN_OR_COST_LIMIT}
-        errors = final_answer.validate(args)
+        errors = final_answer.validate(args, empty_ok=self.empty_answer_ok)
         if errors:
             self._error(call, "invalid_arguments", "; ".join(errors)[:500], record)
             return None

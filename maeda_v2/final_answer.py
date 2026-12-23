@@ -70,10 +70,12 @@ def _check(value, schema: dict, path: str, errors: list[str]) -> None:
                 errors.append(f"{path}.{key}: not allowed")
 
 
-def validate(args) -> list[str]:
+def validate(args, *, empty_ok: bool = False) -> list[str]:
+    """`empty_ok`: the task says an empty string is the answer to give in some
+    case (2.7 #103). What the model is shown is the same either way."""
     errors: list[str] = []
     _check(args, PARAMETERS, "final_answer", errors)
-    if not errors and not args["answer"].strip():
+    if not errors and not empty_ok and not args["answer"].strip():
         errors.append("final_answer.answer: must not be empty")
     return errors
 

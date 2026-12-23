@@ -318,3 +318,20 @@ def test_force_on_asks_three_times_at_most(tmp_path, replies, invalid, reject):
     assert run.cleaning_arm_invalid is invalid and run.answer is not None
     result = json.loads((tmp_path / "trace" / "result.json").read_text())
     assert result["cleaning_arm_invalid"] is invalid
+
+
+def test_an_empty_answer_only_where_the_task_asks_for_one(tmp_path):
+    """2.7 #103. What the model is shown does not change with it."""
+    refused, asked = make(tmp_path / "a"), make(tmp_path / "b")
+    asked.empty_answer_ok = True
+    plain, empty = FakeModel(answer(""), answer("7")), FakeModel(answer(""), answer("7"))
+    assert drive(refused, plain).state == drive(asked, empty).state == terminal.SUCCESS
+    assert refused.answer["answer"] == "7" and refused.budget.steps == 2
+    assert asked.answer["answer"] == "" and asked.budget.steps == 1
+    assert plain.requests[0] == empty.requests[0]
+    assert "must not be empty" in refused.trace.messages[2]["content"]
+    for bad in ({"answer": None}, {"explanation": ""}):  # still the schema's answer
+        run = make(tmp_path / str(len(bad)) / next(iter(bad)), max_steps=1)
+        run.empty_answer_ok = True
+        run.step(FakeModel(call("final_answer", bad)))
+        assert run.answer is None

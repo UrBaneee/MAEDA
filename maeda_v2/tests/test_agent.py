@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from maeda_v2 import agent, budget, citations, prompt, terminal, trace
+from maeda_v2 import agent, budget, citations, guard, prompt, terminal, trace
 
 from .helpers import MANUAL, make_manifest, make_sources
 from .stub_model import call, serve
@@ -184,3 +184,24 @@ def test_two_calls_in_one_reply_share_the_step_and_its_citations(tmp_path):
     assert result.terminal.state == terminal.SUCCESS
     checked = load(result.directory / "trace", "citations.json")
     assert [c["status"] for c in checked["claims"]] == ["found", "literal_in_code", "not_found"]
+
+
+@needs_image
+def test_a_task_that_asks_for_an_empty_answer_can_be_given_one(tmp_path):
+    """2.7 #103: through the loop, the guard and scoring.json; nothing the model
+    is sent differs from a task that does not ask for it."""
+    empty = call("final_answer", {"answer": "", "explanation": "", "supporting_steps": [1]})
+    checks = guard.Checks(bad_step="fail", value_not_in_output="fail", literal_in_code="fail",
+                          unseen_doc="fail", answer_numbers="seen", literal_min_digits=3)
+    sent = {}
+    for name, ok in (("asked", True), ("not", False)):
+        with serve(call("python", {"code": "print(len([1] * 7))"}), empty,
+                   final("7", 1)) as (client, seen):
+            result = agent.run_task(task(tmp_path / name, empty_answer_ok=ok),
+                                    config(checks=checks), client, tmp_path / name / "out")
+        sent[name] = [json.loads(s["body"]) for s in seen]
+        assert load(result.directory, "scoring.json")["answer"]["answer"] == ("" if ok else "7")
+        assert load(result.directory, "header.json").get("empty_answer_ok") is (ok or None)
+    assert len(sent["asked"]) == 2 and len(sent["not"]) == 3
+    for one, other in zip(sent["asked"], sent["not"]):
+        assert one["messages"][0] == other["messages"][0] and one["tools"] == other["tools"]

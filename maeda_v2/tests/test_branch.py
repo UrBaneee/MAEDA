@@ -147,3 +147,13 @@ def test_branch_judges_the_first_call_as_of_the_fork(tmp_path, obtained_at_step,
         "".join(canonical_json(r) + "\n" for r in records))
     result = branch.fork(directory, tmp_path / "b", FakeModel(answer("ten")))
     assert result["cleaning_arm_invalid"] is invalid
+
+
+def test_the_forced_call_takes_an_empty_answer_only_if_the_main_run_did(tmp_path):
+    """2.7 #103: the branch reads it from the main run's header."""
+    directory, _ = main_run(tmp_path, script(*[py()] * 12, answer("late")))
+    assert branch.fork(directory, tmp_path / "no", FakeModel(answer("")))["answer"] is None
+    header = json.loads((directory / "header.json").read_text())
+    (directory / "header.json").write_text(canonical_json({**header, "empty_answer_ok": True}))
+    result = branch.fork(directory, tmp_path / "yes", FakeModel(answer("")))
+    assert result["answer"]["answer"] == "" and result["terminal"]["state"] == terminal.SUCCESS
