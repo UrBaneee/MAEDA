@@ -51,6 +51,7 @@ class ToolOutcome:
     kernel_rebuilt: bool = False
     record: dict = field(default_factory=dict)  # versions_loaded, call ids, ...
     output_limit: int | None = None  # overrides the run's limit for this output
+    failure: str = ""  # shown after a truncated output, so that the cut cannot hide it
 
 
 class RunProtocol:
@@ -153,7 +154,9 @@ class RunProtocol:
         self.trace.add_message(message)  # verbatim, reasoning content included
         record.update(response_model=response.get("model"), usage=response.get("usage"),
                       finish_reason=response.get("finish_reason"))
-        end = self._dispatch(message.get("tool_calls") or [], forced, record)
+        calls = message.get("tool_calls") or []
+        end = (self._cut_off(calls, record) if response.get("finish_reason") == "length"
+               else self._dispatch(calls, forced, record))
         record.update(messages_after_step=len(self.trace.messages),
                       budget_after=self.budget.snapshot())
         self.trace.add_step(record)
@@ -179,6 +182,19 @@ class RunProtocol:
     def _error(self, call: dict, code: str, detail: str, record: dict) -> None:
         record.setdefault("tool_errors", []).append(code)
         self._reply(call, f"Error ({code}): {detail}")
+
+    def _cut_off(self, calls: list, record: dict) -> None:
+        """A reply the service says it cut off at the output limit: none of its
+        calls is run or accepted, however complete it looks (2.7 #104). The step
+        and its cost count as usual."""
+        record["tool_calls"], record["cut_off"] = calls, True
+        said = ("your reply was cut off at the output limit, so nothing in it was run "
+                "or accepted. Send it again in full, shorter if you can.")
+        for call in calls:
+            self._reply(call, "Error: " + said)
+        if not calls:
+            record["no_tool_call"] = True
+            self.trace.add_message({"role": "user", "content": said.capitalize()})
 
     def _dispatch(self, calls: list, forced: bool, record: dict) -> dict | None:
         """Returns the keyword arguments of `_finish`, or None to continue."""
@@ -232,19 +248,21 @@ class RunProtocol:
             finals.append(call)
             try:
                 args = json.loads(call["function"].get("arguments") or "")
-                if isinstance(args, dict) and not final_answer.validate(args, empty_ok=self.empty_answer_ok):
-                    valid.append((call, args))
+                split, _, problem = final_answer.unglue(args)
+                if isinstance(args, dict) and not problem and not final_answer.validate(
+                        split, empty_ok=self.empty_answer_ok):
+                    valid.append((call, args, split["answer"].strip()))
             except ValueError:
                 pass
         record["final_answers"] = self.final_answers = {
             "calls": len(finals), "valid": len(valid),
-            "differ": len({args["answer"].strip() for _, args in valid}) > 1}
+            "differ": len({text for _, _, text in valid}) > 1}
         if not valid:  # each call gets its own error
             end = None
             for call in calls:
                 end = self._one(call, True, record) or end
             return end
-        chosen, args = valid[0]
+        chosen, args, _ = valid[0]
         for call in calls:
             if call is not chosen:
                 self._reply(call, "Not executed.")
@@ -314,6 +332,8 @@ class RunProtocol:
         label = f"step_{record['step']:02d}" + (f"_{len(runs) + 1}" if runs else "")
         view, info = self.trace.model_view(label, outcome.content,
                                            outcome.output_limit or self.output_limit)
+        if info["truncated"] and outcome.failure:
+            view = f"{view}\n{outcome.failure}"
         runs.append({"call_index": record["tool_calls"].index(call), "tool": name,
                      "output": info, "tool_record": outcome.record,
                      "error_code": outcome.error_code, "seconds": seconds})
@@ -330,7 +350,12 @@ class RunProtocol:
         if self.budget.over_hard_limit():
             self._reply(call, "Not accepted: the budget is used up.")
             return {"limit": terminal.TOKEN_OR_COST_LIMIT}
+        args, split, problem = final_answer.unglue(args)  # the trace keeps the raw call
+        if split:
+            record["answer_split"] = split
         errors = final_answer.validate(args, empty_ok=self.empty_answer_ok)
+        if problem:
+            errors = [problem, *errors]
         if errors:
             self._error(call, "invalid_arguments", "; ".join(errors)[:500], record)
             return None

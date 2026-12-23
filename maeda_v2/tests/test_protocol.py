@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from maeda_v2 import budget, terminal, trace
+from maeda_v2 import budget, final_answer, terminal, trace
 from maeda_v2.protocol import ModelCallError, RunProtocol, ToolOutcome
 from maeda_v2.registry import ResourceDenied
 from maeda_v2.sandbox.runner import SandboxUnavailable
@@ -335,3 +335,117 @@ def test_an_empty_answer_only_where_the_task_asks_for_one(tmp_path):
         run.empty_answer_ok = True
         run.step(FakeModel(call("final_answer", bad)))
         assert run.answer is None
+
+
+def final_call(**args):
+    return call("final_answer", args)
+
+
+def tag(name, value, closed=""):
+    return f'\n<parameter name="{name}">{value}{closed}'
+
+
+GLUED = ("1, 2, 3</answer>" + tag("explanation", "two <b>rules</b>\nmatched", "</parameter>")
+         + tag("supporting_steps", "[1]"))
+
+
+def test_fields_written_into_the_answer_are_taken_out():
+    """2.7 #104, the shape of the dev traces on question 1464."""
+    args = {"answer": "  " + GLUED, "claims": []}
+    split, fields, problem = final_answer.unglue(args)
+    assert problem is None and fields == ["explanation", "supporting_steps"]
+    assert split == {"answer": "1, 2, 3", "claims": [], "supporting_steps": [1],
+                     "explanation": "two <b>rules</b>\nmatched"}
+    assert args["answer"] == "  " + GLUED  # the call is not edited
+    same = {"answer": GLUED, "supporting_steps": [1]}  # given twice, the same
+    assert final_answer.unglue(same)[2] is None
+    for plain in ({"answer": "a < b, <NA>"}, {"answer": 3}, {}, "text"):
+        assert final_answer.unglue(plain) == (plain, [], None)
+
+
+@pytest.mark.parametrize("text,why", [
+    ("1</answer>\n<explanation>x</explanation>", ""),  # other tags: not guessed at
+    ("1</answer>", ""),
+    ('1</parameter>' + tag("explanation", "x"), ""),
+    ("1</answer> and then" + tag("explanation", "x"), ""),
+    ("1</answer>" + tag("cleaned_decision", "{}"), ""),  # not a field of the tool
+    ("1</answer>" + tag("answer", "2"), ""),
+    ("1</answer>" + tag("explanation", "x", "</parameter> trailing"), ""),
+    ("1</answer>" + tag("explanation", "x") + tag("explanation", "y"), ""),
+    ("1</answer>" + tag("supporting_steps", "[1, 2"), "not valid JSON"),
+    ("1</answer>" + tag("supporting_steps", "[2]"), "differs from"),
+])
+def test_anything_else_is_refused_with_a_message(text, why):
+    args = {"answer": text, "supporting_steps": [1]}
+    split, fields, problem = final_answer.unglue(args)
+    assert (split, fields) == (args, []) and why in problem
+    assert "contains markup from other fields" in problem
+
+
+def test_a_split_answer_is_checked_and_delivered_like_any_other(tmp_path):
+    seen = []
+    run = make(tmp_path, guardrail=lambda a: seen.append(a) or ("pass", []))
+    run.step(FakeModel(final_call(answer=GLUED)))
+    assert run.answer["answer"] == "1, 2, 3" and seen == [run.answer]
+    record = trace.steps(run.trace.directory)[0]
+    assert record["answer_split"] == ["explanation", "supporting_steps"]
+    assert record["tool_calls"][0]["function"]["arguments"] == json.dumps({"answer": GLUED})
+
+    run = make(tmp_path / "bad")
+    run.step(FakeModel(final_call(answer="1</answer>\n<explanation>x", explanation="",
+                                  supporting_steps=[])))
+    assert run.answer is None
+    assert "markup from other fields" in run.trace.messages[-1]["content"]
+    # the other fields are still asked for when the split itself is fine
+    run = make(tmp_path / "half")
+    run.step(FakeModel(final_call(answer="1</answer>" + tag("explanation", "x"))))
+    assert run.answer is None
+    assert "supporting_steps: required" in run.trace.messages[-1]["content"]
+
+
+def test_a_split_answer_in_the_forced_step_and_in_a_batch(tmp_path):
+    run = make(tmp_path, max_steps=1)
+    run.step(FakeModel([final_call(answer=GLUED),
+                        call("final_answer", {"answer": "1, 2, 3", "explanation": "",
+                                              "supporting_steps": []}, "c2")]))
+    assert run.answer["answer"] == "1, 2, 3" and run.final_answers == {
+        "calls": 2, "valid": 2, "differ": False}
+    run = make(tmp_path / "batch")
+    run.step(FakeModel([call("python", {"code": "1"}, "a"), final_call(answer=GLUED)]))
+    assert run.answer is None
+
+
+@pytest.mark.parametrize("calls", [[answer("1, 2")], [py()], []])
+def test_nothing_of_a_cut_off_reply_is_run_or_accepted(tmp_path, calls):
+    class CutOnce(FakeModel):
+        def complete(self, request):
+            response = super().complete(request)
+            return {**response, "finish_reason": "length" if len(self.requests) == 1
+                    else "tool_calls"}
+
+    run, model = make(tmp_path), CutOnce(calls, answer("1, 2, 3"))
+    assert drive(run, model).state == terminal.SUCCESS
+    assert run.answer["answer"] == "1, 2, 3" and run.budget.steps == 2 and run.executed == []
+    assert "cut off" in model.requests[1]["messages"][-1]["content"]
+    first = trace.steps(run.trace.directory)[0]
+    assert first["cut_off"] and first["cost"]["ours_usd"] > 0 and "guardrail" not in first
+
+
+def test_a_cut_off_reply_at_the_last_step_is_not_delivered(tmp_path):
+    class Cut(FakeModel):
+        def complete(self, request):
+            return {**super().complete(request), "finish_reason": "length"}
+
+    run = make(tmp_path, max_steps=1)
+    assert drive(run, Cut(answer("1, 2"))).state == terminal.INCOMPLETE
+    assert run.answer is None and trace.steps(run.trace.directory)[0]["forced_final"]
+
+
+@pytest.mark.parametrize("output,shown", [("x" * 500, True), ("short", False)])
+def test_a_cut_output_cannot_hide_that_the_step_failed(tmp_path, output, shown):
+    failure = "[this step failed: ZeroDivisionError: division by zero]"
+    run = make(tmp_path, limit=100, handler=lambda a: ToolOutcome(
+        output, error_code="code_error", failure=failure))
+    run.step(FakeModel(py()))
+    content = run.trace.messages[-1]["content"]
+    assert content.endswith(failure) if shown else content == "[step 1]\nshort"

@@ -157,3 +157,14 @@ def test_the_forced_call_takes_an_empty_answer_only_if_the_main_run_did(tmp_path
     (directory / "header.json").write_text(canonical_json({**header, "empty_answer_ok": True}))
     result = branch.fork(directory, tmp_path / "yes", FakeModel(answer("")))
     assert result["answer"]["answer"] == "" and result["terminal"]["state"] == terminal.SUCCESS
+
+
+def test_a_cut_off_forced_call_is_not_delivered(tmp_path):
+    class Cut(FakeModel):
+        def complete(self, request):
+            return {**super().complete(request), "finish_reason": "length"}
+
+    directory, _ = main_run(tmp_path, script(*[py()] * 12, answer("late")))
+    result = branch.fork(directory, tmp_path / "b", Cut(answer("1, 2")))
+    assert result["answer"] is None and result["terminal"]["state"] == terminal.INCOMPLETE
+    assert trace.steps(tmp_path / "b" / "trace")[-1]["cut_off"]

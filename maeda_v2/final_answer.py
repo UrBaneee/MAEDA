@@ -5,6 +5,9 @@ the optional `cited_doc_ids` (T7-0); the rest of the scoring schema is T7.
 """
 from __future__ import annotations
 
+import json
+import re
+
 SCHEMA_VERSION = "1"
 TOOL_NAME = "final_answer"
 TRANSFORMS = ("none", "round", "percent", "thousand", "million")
@@ -68,6 +71,54 @@ def _check(value, schema: dict, path: str, errors: list[str]) -> None:
                 _check(item, schema["properties"][key], f"{path}.{key}", errors)
             else:
                 errors.append(f"{path}.{key}: not allowed")
+
+
+# Some replies write the other fields into the `answer` string, after a closing
+# tag: `...</answer>\n<parameter name="explanation">...` (2.7 #104).
+_GLUE_RE = re.compile(r'</answer>\s*(?=<parameter name=")')
+_PARAMETER_RE = re.compile(r'<parameter name="(\w+)">')
+_MARKUP = ("</answer>", "<parameter name=", "</parameter>")
+_MARKUP_ERROR = ("final_answer.answer: contains markup from other fields{}; put only the answer "
+                 "in `answer` and send every other field as its own argument")
+
+
+def unglue(args) -> tuple[object, list[str], str | None]:
+    """`(args, fields taken out of `answer`, error)`. Only the exact structure is
+    split: the answer, `</answer>`, then one or more `<parameter name="X">value`,
+    each optionally closed by `</parameter>`, X a field of this tool. Nothing else
+    is guessed at: `args` then comes back as it was, with the error. The answer
+    before the tag only loses outer whitespace, and a field given properly is
+    never overwritten."""
+    if not isinstance(args, dict) or not isinstance(args.get("answer"), str) \
+            or not any(mark in args["answer"] for mark in _MARKUP):
+        return args, [], None
+    text = args["answer"]
+
+    def refuse(why: str = ""):
+        return args, [], _MARKUP_ERROR.format(why)
+
+    start = _GLUE_RE.search(text)
+    if start is None:
+        return refuse()
+    answer, pieces = text[:start.start()].strip(), _PARAMETER_RE.split(text[start.end():])
+    if pieces[0] or any(mark in answer for mark in _MARKUP):
+        return refuse()
+    found = {}
+    for name, value in zip(pieces[1::2], pieces[2::2]):
+        value = value.strip().removesuffix("</parameter>").strip()
+        if name == "answer" or name not in PARAMETERS["properties"] or name in found \
+                or any(mark in value for mark in _MARKUP):
+            return refuse()
+        if PARAMETERS["properties"][name]["type"] != "string":
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return refuse(f" (the {name} written there is not valid JSON)")
+        found[name] = value
+    for name, value in found.items():
+        if name in args and args[name] != value:
+            return refuse(f" (the {name} written there differs from the `{name}` argument)")
+    return {**args, **found, "answer": answer}, list(found), None
 
 
 def validate(args, *, empty_ok: bool = False) -> list[str]:

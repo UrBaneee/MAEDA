@@ -136,6 +136,17 @@ def _run_cell(code):
                 print(note)
 
 
+def _summary(exc):
+    """The type and the last lines of an exception, short."""
+    name = type(exc).__name__
+    try:
+        text = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    except BaseException:  # noqa: B036 - an exception that cannot be printed
+        return name
+    return text if len(text) <= 500 else f"{name}: ...{text[-500:]}"
+
+
 def _handle(request, watch):
     capture = open(os.memfd_create("cell-output"), "w+b")
     os.dup2(capture.fileno(), 1)
@@ -150,9 +161,10 @@ def _handle(request, watch):
             reply["profile"] = _profile(request["path"])
         else:
             _run_cell(request["code"])
-    except BaseException:  # noqa: B036 - SystemExit must not end the session
+    except BaseException as exc:  # noqa: B036 - SystemExit must not end the session
         reply["error"] = True
         traceback.print_exc()
+        reply["error_summary"] = _summary(exc)
     try:
         sys.stdout.flush()
         capture.seek(0, os.SEEK_END)

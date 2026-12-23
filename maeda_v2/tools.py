@@ -48,8 +48,14 @@ def python_handler(sandbox: Sandbox):
                   "total_bytes": result.total_bytes, "capped": result.capped}
         error = f"sandbox_{result.lost}" if result.lost else (
             "code_error" if result.is_error else None)
+        if result.is_error:
+            failure = f"[this step failed: {result.error_summary or result.lost or 'error'}]"
+        else:
+            failure = ("[the output passed the byte limit and the rest was discarded; "
+                       "no error was raised]" if result.capped else "")
         return ToolOutcome(result.output or "(no output)", error_code=error,
-                           kernel_rebuilt=result.lost is not None, record=record)
+                           kernel_rebuilt=result.lost is not None, record=record,
+                           failure=failure)
     return run
 
 

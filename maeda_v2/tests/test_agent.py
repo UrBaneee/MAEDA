@@ -205,3 +205,20 @@ def test_a_task_that_asks_for_an_empty_answer_can_be_given_one(tmp_path):
     assert len(sent["asked"]) == 2 and len(sent["not"]) == 3
     for one, other in zip(sent["asked"], sent["not"]):
         assert one["messages"][0] == other["messages"][0] and one["tools"] == other["tools"]
+
+
+@needs_image
+def test_the_model_is_told_of_a_failure_behind_a_long_output(tmp_path):
+    """2.7 #104, in the formal sandbox: an error after more output than is shown,
+    one past the byte cap, a cut output without an error, and a short error."""
+    cells = ["print('A' * 6100)\n1 / 0", "print('A' * 2_100_000)\nraise KeyError('gone')",
+             "print('A' * 2_100_000)", "print('A' * 6100)", "1 / 0"]
+    with serve(*[call("python", {"code": c}) for c in cells], final("7", 4)) as (client, seen):
+        agent.run_task(task(tmp_path), config(output_limit_chars=1000), client, tmp_path / "out")
+    said = [json.loads(s["body"])["messages"][-1]["content"] for s in seen[1:]]
+    assert said[0].endswith("\n[this step failed: ZeroDivisionError: division by zero]")
+    assert said[1].endswith("\n[this step failed: KeyError: 'gone']")
+    assert said[2].endswith("no error was raised]")
+    assert said[3].endswith("characters shown]")  # nothing failed: as before
+    assert said[4].endswith("ZeroDivisionError: division by zero\n")  # not cut: as before
+    assert "[this step failed" not in said[4]
